@@ -20,6 +20,7 @@ body:
         - OpenCode
         - Antigravity
         - Pi
+        - Cursor
         - Standalone CLI / Other
     validations:
       required: true
@@ -29,7 +30,7 @@ body:
     attributes:
       label: Guard & Environment Version
       description: What version of `agents-gitflow-guard` and Node.js are you using?
-      placeholder: "agents-gitflow-guard 0.0.25, Node.js v22.14.0, macOS / Ubuntu / Windows"
+      placeholder: "agents-gitflow-guard 0.1.x, Node.js v24.x, macOS / Ubuntu / Windows"
     validations:
       required: true
 

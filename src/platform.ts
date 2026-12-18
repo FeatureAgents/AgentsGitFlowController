@@ -89,7 +89,7 @@ export function extractHookPayload(raw: string, platform: HookPlatform | 'auto' 
     command = str(j.command) || str(j.tool_input?.command)
     cwd = str(j.cwd) || (Array.isArray(j.workspace_roots) && typeof j.workspace_roots[0] === 'string' ? j.workspace_roots[0] : '')
   } else if (plat === 'opencode') {
-    // OpenCode tool.before.* : tool_args.command(或 cmd)+ cwd
+    // OpenCode 插件(opencode/gitflow-guard.ts)经 stdin JSON 透传 { tool_args: { command }, cwd }
     command = str(j.tool_args?.command) || str(j.tool_args?.cmd)
     cwd = str(j.cwd)
   } else if (plat === 'antigravity') {
@@ -129,7 +129,7 @@ export function encodeDeny(platform: HookPlatform, reason: string): DenyEncoding
       // exit 2 = 硬拦截; stderr 即展示给模型的原因
       return { exitCode: 2, stderr: reason }
     case 'opencode':
-      // OpenCode tool.before.bash: bash action exit 2 阻断工具; stderr 展示原因
+      // OpenCode 内部 CLI 契约(供 opencode/gitflow-guard.ts 调用): exit 2 触发插件抛错阻断; stderr 展示原因
       return { exitCode: 2, stderr: reason }
     case 'codex':
       // exit 0 + stdout permissionDecision(Codex 拒绝未知字段, 只输出规定的三个)

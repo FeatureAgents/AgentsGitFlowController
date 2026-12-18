@@ -4,7 +4,8 @@ import { createInterface } from 'node:readline'
 import { readFile, writeFile, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { loadConfig, roleMatches } from './config'
+import { loadConfig } from './config'
+import { roleOfBranch } from './gate'
 import { appendAudit, evaluateCommand, formatDeny, resolveCommandRepo, stateDir } from './index'
 import { makeT, resolveLocale } from './i18n'
 import type { I18nVars, Locale } from './i18n'
@@ -13,7 +14,7 @@ import { currentBranch, findRepoRoot, gitRunner, RunnerTimeoutError } from './re
 import { applyWire, isWireClient, wiringState, WIRE_CLIENTS } from './wire'
 import type { WireScope } from './wire'
 import type { HookPayload, HookPlatform } from './platform'
-import type { BranchRole, ClientId } from './types'
+import type { ClientId } from './types'
 import type { Runner } from './repo'
 
 interface Flags {
@@ -159,19 +160,11 @@ async function status(flags: Flags, runner: Runner): Promise<number> {
   }
   console.log(t('cli.statusCurrentBranch', { branch: branch ?? t('cli.statusUnknownBranch') }))
 
-  // 列出本地分支并按角色分组(展示用)
+  // 列出本地分支并按角色分组(复用门禁层 roleOfBranch, 避免规则漂移)
   const r = await runner.run(['for-each-ref', '--format=%(refname:short)', 'refs/heads/'], repoRoot)
   const localBranches = r.code === 0 ? r.stdout.split('\n').map((s) => s.trim()).filter(Boolean) : []
-  const classifyBranch = (b: string): string => {
-    if (c.branches.production && roleMatches(b, c.branches.production)) return 'production'
-    if (c.branches.preview && roleMatches(b, c.branches.preview)) return 'preview'
-    if (roleMatches(b, c.branches.integration)) return 'integration'
-    if (c.branches.archive && roleMatches(b, c.branches.archive)) return 'archive'
-    if (new RegExp(`^(?:${c.featurePattern})$`).test(b)) return 'feature'
-    return 'other'
-  }
   console.log(t('cli.statusLocalBranches'))
-  for (const b of localBranches) console.log(`  ${b} → ${classifyBranch(b)}`)
+  for (const b of localBranches) console.log(`  ${b} → ${roleOfBranch(b, c)}`)
 
   // 接线提示: 检测各 stdin-hook 客户端的工程级 hook 落位状态(status 只读引导, 不写任何文件)。
   // legacy = 存在任意历史形态条目(如 0.0.41 前的 ${*_PROJECT_DIR} 模板) → 引导重跑 wire 迁移。
@@ -202,7 +195,7 @@ async function audit(flags: Flags, runner: Runner): Promise<number> {
   const t = makeT(cliLocale(flags, config?.locale))
   const lines = flags.lines != null && Number.isFinite(flags.lines) && flags.lines > 0 ? Math.floor(flags.lines) : 20
   try {
-    const text = await readFile(join(await stateDir(repoRoot, gitRunner), 'audit.jsonl'), 'utf8')
+    const text = await readFile(join(await stateDir(repoRoot, runner), 'audit.jsonl'), 'utf8')
     const all = text.split('\n').filter(Boolean)
     for (const line of all.slice(-lines)) {
       try {
@@ -469,6 +462,8 @@ async function check(flags: Flags, runner: Runner): Promise<number> {
         ? { command: flags.command, cwd: flags.repo, event: 'pre' }
         : extractHookPayload(raw, platformFlag)
     if (!payload?.command) return 0
+    // 仅在 pre 阶段做门禁拦截; post / post-failure 属工具执行后事件, 直接放行(不误拦也不写伪造审计)
+    if (payload.event !== 'pre') return 0
 
     // 按命令实际运行目录解析仓库与分目录合规性(与 DSH apply 共享同一实现; 无受门禁段时零 git 查询直接放行)
     const startDir = payload.cwd ?? process.cwd()

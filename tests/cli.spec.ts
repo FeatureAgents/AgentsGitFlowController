@@ -1,5 +1,6 @@
 import { describe, expect, it, beforeAll, afterAll, afterEach } from 'vitest'
 import { execFile } from 'node:child_process'
+import { Readable } from 'node:stream'
 import { promisify } from 'node:util'
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, existsSync, readFileSync, readdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -982,5 +983,39 @@ describe('cli: check 按命令实际运行目录判定(worktree / cd / git -C, �
     const fallback = await runCheckPayload(`git -C "${missingDir}" push origin main`, base, ['--repo', mainRepo])
     expect(fallback.code).toBe(2)
     expect(fallback.stderr).toMatch(/Protected branch "main"/i)
+  })
+
+  it('check 忽略 PostToolUse / PostToolUseFailure / afterShellExecution 事件(不误拦也不写审计)', async () => {
+    const events = [
+      { platform: 'claude', payload: { hook_event_name: 'PostToolUse', tool_input: { command: 'git push origin main' }, cwd: mainRepo } },
+      { platform: 'claude', payload: { hook_event_name: 'PostToolUseFailure', tool_input: { command: 'git push origin main' }, cwd: mainRepo } },
+      { platform: 'cursor', payload: { hook_event_name: 'afterShellExecution', command: 'git push origin main', cwd: mainRepo } },
+    ]
+    for (const { platform, payload } of events) {
+      const prevStdin = process.stdin
+      const stream = Readable.from([JSON.stringify(payload)])
+      Object.defineProperty(process, 'stdin', { value: stream, configurable: true })
+      try {
+        const code = await main(['check', '--platform', platform])
+        expect(code, payload.hook_event_name).toBe(0)
+      } finally {
+        Object.defineProperty(process, 'stdin', { value: prevStdin, configurable: true })
+      }
+    }
+    expect(existsSync(join(auditDir, 'audit.jsonl'))).toBe(false)
+  })
+
+  it('audit 使用注入的 runner 解析 stateDir(不硬编码全局 gitRunner)', async () => {
+    const calls: string[][] = []
+    const spyRunner: Runner = {
+      async run(args) {
+        calls.push(args)
+        if (args.includes('--git-common-dir')) return { code: 0, stdout: `${join(mainRepo, '.git')}\n`, stderr: '' }
+        return { code: 0, stdout: '', stderr: '' }
+      },
+    }
+    const { code } = await captureStdout(() => main(['audit', '--repo', mainRepo], { runner: spyRunner }))
+    expect(code).toBe(0)
+    expect(calls.some((a) => a.includes('--git-common-dir'))).toBe(true)
   })
 })

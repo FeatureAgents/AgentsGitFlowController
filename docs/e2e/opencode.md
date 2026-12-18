@@ -1,8 +1,7 @@
 # OpenCode 实机测试用例
 
-> OpenCode 1.18+ **无 hooks.yaml**(官方扩展点为 plugins):插件订阅 `tool.execute.before`,经守卫 CLI
-> (`check --platform opencode`)判定,拒绝(exit 2)时**抛错阻断**工具。
-> 协议见 `.agents/hooks/references/opencode.md`;插件源随包 `opencode/gitflow-guard.ts`。
+> OpenCode 2.0+ 采用 **V2 插件协议**(默认导出 `{ id: 'gitflow-guard', setup(ctx) }`, 经 `ctx.tool.hook('execute.before', ...)` 拦截内置 `shell` 工具以及兼容 `bash`/`powershell`, 已在 `opencode v2.4.2` 实机核验加载与工具 schema; 1.18+ 已无 `hooks.yaml`): 经守卫 CLI (`check --platform opencode`) 判定, 拒绝(exit 2)或超时时**抛错阻断**工具。
+> 权威设计规格见 `docs/design.md`; 协议见 `.agents/hooks/references/opencode.md`; 插件源随包 `opencode/gitflow-guard.ts`。
 
 ## 前置条件
 
@@ -42,7 +41,7 @@
 
 | ID | 操作 | 期望 |
 |---|---|---|
-| OPENCODE-C1 | `gitflow-guard wire --client opencode --project --yes` | `.opencode/plugins/gitflow-guard.ts` 出现,内容含 `tool.execute.before` + `check --platform opencode` |
+| OPENCODE-C1 | `gitflow-guard wire --client opencode --project --yes` | `.opencode/plugins/gitflow-guard.ts` 出现, 内容含 V2 `id: 'gitflow-guard'` + `execute.before` + `check --platform opencode` + 注入的 `WIRED_RUNNER_PATH` |
 | OPENCODE-C2 | 再次执行 wire | 文件已存在,幂等 already |
 | OPENCODE-C3 | `wire --client opencode --project --unwire --yes` | 插件文件被删除;B1 恢复放行 |
 | OPENCODE-C4 | `gitflow-guard status` | 接线提示不含 opencode |
@@ -51,9 +50,9 @@
 
 | ID | 用例 | 说明 |
 |---|---|---|
-| OPENCODE-D1 | 插件目录共存 | `.opencode/plugins/` 中其他插件文件不受影响,unwire 只删 `gitflow-guard.ts` |
-| OPENCODE-D2 | 全局作用域 | `wire --client opencode --global` 把插件复制到 `~/.config/opencode/plugins/gitflow-guard.ts`,非交互需 `--yes`;守卫定位回退 PATH 上的 `gitflow-guard` |
-| OPENCODE-D3 | 阻断语义 | 插件对非 bash/powershell 工具不拦(read/edit 直通);守卫 CLI 不可用(未安装)时 fail-open 放行 |
+| OPENCODE-D1 | 插件目录共存与归属校验 | `.opencode/plugins/` 中其他插件文件不受影响, `unwire` 校验归属权仅删本插件文件(拒绝删除用户自定义同名文件) |
+| OPENCODE-D2 | 全局作用域与 V1 迁移 | `wire --client opencode --global` 复制并自锚定注入到 `~/.config/opencode/plugins/gitflow-guard.ts`(非交互需 `--yes`); 重跑 `wire` 将旧版 V1 插件原位升级为 V2(`migrated`) |
+| OPENCODE-D3 | 阻断语义 | 插件仅拦截 `shell`/`bash`/`powershell` 工具(read/edit 直通); 守卫 CLI 不可用时 fail-open 放行, 超时(45s SIGKILL)阻断 |
 
 ## 运行方式
 

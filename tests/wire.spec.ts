@@ -3,7 +3,6 @@ import { existsSync, mkdtempSync, mkdirSync, readdirSync, rmSync, writeFileSync,
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { isWired, isWireClient, WIRE_CLIENTS, applyWire, guardCommand, resolveRunnerPath, wiringState } from '../src/wire'
-import type { WiringState } from '../src/wire'
 
 function tempDir(prefix = 'gfguard-wire-') {
   const dir = mkdtempSync(join(tmpdir(), prefix))
@@ -32,8 +31,14 @@ describe('wire: runner 自锚定(BUG-REPORT-wire-runner-deployment 回归)', () 
     }
   })
 
-  it('guardCommand: 含空格路径加双引号, 统一正斜杠', () => {
+  it('guardCommand: 含空格或 shell 元字符路径安全引用, 常规路径保持无引号且统一正斜杠', () => {
     expect(guardCommand('C:\\a b\\bin\\gitflow-guard.mjs', 'claude')).toBe('node "C:/a b/bin/gitflow-guard.mjs" check --platform claude')
+    expect(guardCommand('C:\\Users\\A&B (1)\\bin\\gitflow-guard.mjs', 'codex')).toBe(
+      'node "C:/Users/A&B (1)/bin/gitflow-guard.mjs" check --platform codex',
+    )
+    expect(guardCommand("/tmp/o'brien;$HOME/`id`/bin/gitflow-guard.mjs", 'claude')).toBe(
+      'node "/tmp/o\'brien;\\$HOME/\\`id\\`/bin/gitflow-guard.mjs" check --platform claude',
+    )
     expect(guardCommand('/opt/tools/bin/gitflow-guard.mjs', 'codex')).toBe('node /opt/tools/bin/gitflow-guard.mjs check --platform codex')
   })
 
@@ -290,6 +295,34 @@ describe('wire: JSON 客户端(claude/codex)幂等落位与移除', () => {
       writeFileSync(path, '{broken')
       await expect(applyWire('claude', path, false, false)).rejects.toThrow(/invalid JSON/)
       expect(readFileSync(path, 'utf8')).toBe('{broken') // 原文件未动
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('既有 hooks / gitflow-guard 键为非对象(数组/字符串/null) → addJsonEntry 拒绝并明确报错', async () => {
+    const dir = tempDir()
+    const claudePath = join(dir, '.claude/settings.json')
+    const cursorPath = join(dir, '.cursor/hooks.json')
+    const agPath = join(dir, '.agents/hooks.json')
+    try {
+      mkdirSync(join(dir, '.claude'), { recursive: true })
+      mkdirSync(join(dir, '.cursor'), { recursive: true })
+      mkdirSync(join(dir, '.agents'), { recursive: true })
+
+      writeFileSync(claudePath, JSON.stringify({ hooks: [] }))
+      await expect(applyWire('claude', claudePath, false, false)).rejects.toThrow(/hooks must be an object/)
+
+      writeFileSync(cursorPath, JSON.stringify({ version: 1, hooks: 'bad' }))
+      await expect(applyWire('cursor', cursorPath, false, false)).rejects.toThrow(/hooks must be an object/)
+
+      writeFileSync(agPath, JSON.stringify({ 'gitflow-guard': null }))
+      await expect(applyWire('antigravity', agPath, false, false)).rejects.toThrow(/gitflow-guard must be an object/)
+
+      // unwire 遇非对象键保守返回 absent 不抛 TypeError
+      expect(await applyWire('claude', claudePath, true, false)).toBe('absent')
+      expect(await applyWire('cursor', cursorPath, true, false)).toBe('absent')
+      expect(await applyWire('antigravity', agPath, true, false)).toBe('absent')
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
@@ -557,7 +590,8 @@ describe('wire: OpenCode 插件(复制随包插件文件, OpenCode 1.18+ plugins
     try {
       expect(await applyWire('opencode', path, false, false)).toBe('added')
       const text = readFileSync(path, 'utf8')
-      expect(text).toContain('tool.execute.before')
+      expect(text).toContain("id: 'gitflow-guard'")
+      expect(text).toContain("'execute.before'")
       expect(text).toContain('check --platform opencode')
       expect(text).toContain(`const WIRED_RUNNER_PATH = ${JSON.stringify(RUNNER.replace(/\\/g, '/'))}`)
       expect(text).toContain(`const WIRED_NODE_PATH = ${JSON.stringify(process.execPath.replace(/\\/g, '/'))}`)
@@ -595,6 +629,7 @@ describe('wire: OpenCode 插件(复制随包插件文件, OpenCode 1.18+ plugins
       writeFileSync(path, custom)
       await expect(wiringState('opencode', path)).resolves.toBe('absent')
       await expect(applyWire('opencode', path, false, false)).rejects.toThrow(/refusing to overwrite/)
+      await expect(applyWire('opencode', path, true, false)).rejects.toThrow(/refusing to remove/)
       expect(readFileSync(path, 'utf8')).toBe(custom)
     } finally {
       rmSync(dir, { recursive: true, force: true })

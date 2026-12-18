@@ -11,5 +11,6 @@ export default defineConfig({
   clean: true,
   deps: {
     alwaysBundle: ['comment-json'],
+    onlyBundle: ['comment-json', 'esprima', 'array-timsort'],
   },
 })

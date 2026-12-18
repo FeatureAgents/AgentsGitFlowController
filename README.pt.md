@@ -216,7 +216,7 @@ Nada sobre nomes de branches ou regras é fixo no código. `integration` é forn
 
 #### 2. O bloqueio ocorre antes da execução, não depois
 
-O guardião intercepta o evento pré-ferramenta de cada plataforma — DSH `tools/pre-execute`, Pi `tool_call` e o hook `PreToolUse` dos clientes CLI — o ponto de decisão que roda *antes* do despacho do comando. Uma resposta `deny` nesse ponto significa que o comando **nunca é executado**; o agente recebe apenas a rejeição. Detecção posterior (varredura de logs após o fato) não serve como imposição — o dano já teria sido causado.
+O guardião intercepta o evento pré-ferramenta de cada plataforma — DSH `tools/pre-execute`, Pi `tool_call`, OpenCode `execute.before`, Cursor `beforeShellExecution` e Claude Code / Codex / Antigravity `PreToolUse` — o ponto de decisão que roda *antes* do despacho do comando. Uma resposta `deny` nesse ponto significa que o comando **nunca é executado**; o agente recebe apenas a rejeição. Detecção posterior (varredura de logs após o fato) não serve como imposição — o dano já teria sido causado.
 
 #### 3. Os merges sensíveis são infalsificavelmente humanos
 
@@ -326,7 +326,7 @@ archive (opcional; você arquiva após o release)
 
 - As funções aceitam um **array** (forma reduzida) ou um **objeto** `{ branches, update?, mergeBy? }`.
 - `update`: `pr` (padrão) = atualizações apenas via PR/MR; `flexible` = permite merges diretos/locais (equipes pequenas).
-- `mergeBy` (produção): `user` (padrão) = apenas você clica em merge; `anyone` = permite merge do PR.
+- `mergeBy` (todas as quatro funções): `user` = apenas você clica em merge; `anyone` = permite o merge do PR (padrões: `integration` / `preview` = `anyone`; `production` / `archive` = `user`).
 - **Guardião da árvore de trabalho e linha base upstream (`worktree`)**: verificações opcionais de estado e divergência —— `requireCleanOnPr: true` bloqueia a criação de PR se houver alterações não comitadas (staged/unstaged); `requireCleanOnMerge: true` bloqueia merges locais e de PR em árvores de trabalho sujas; `allowUntracked` (`true` por padrão) permite arquivos não rastreados (`??`) sem fricção, ou pode ser definido como `false` para colaboração estrita humano-agente; `requireUpstreamSynced: true` bloqueia a criação de PR quando a branch está atrás da linha base upstream. Em comandos compostos de múltiplos segmentos (ex.: `git add . && git commit && gh pr create`), um estado limpo é simulado dinamicamente para os segmentos subsequentes.
 - Cada entrada de branch é um nome exato ou uma regex (detectada automaticamente). **Segurança de regex**: os padrões de branch são definidos por você e compilados diretamente; o `featurePattern` é comparado com o nome completo do branch (compilado como `^(?:<pattern>)$`), então escreva expressões que cubram o nome inteiro — padrões de substring como `feature/` ou um `fix` isolado não casam e esses branches caem em `other`. Evite construções com retrocesso catastrófico (ex.: quantificadores aninhados como `(\w+)+`) em `featurePattern` e nas entradas de branch.
 - **Idioma**: mensagens são em inglês por padrão; adicione `"locale": "zh"` para chinês, ou passe `--locale <en|zh>` para qualquer subcomando do `gitflow-guard` (prioridade: flag de CLI > configuração do projeto > inglês). Todo o texto voltado ao usuário segue o locale — incluindo mensagens de framework de CLI como `--help`, avisos de comando desconhecido e a linha de auditoria vazia.
@@ -340,7 +340,7 @@ archive (opcional; você arquiva após o release)
   registerLocale('fr', fr)
   ```
 - **Locales desconhecidos**: um valor não registrado em `"locale"` recorre silenciosamente ao inglês durante a interceptação (por design — hooks nunca travam por problemas de texto), facilitando a passagem despercebida de erros de digitação; um aviso de linha única é exibido em `gitflow-guard status`.
-- **Validação**: entradas de funções sobrepostas são rejeitadas; regex inválida é rejeitada. **Qualquer erro de configuração reverte o projeto para "não habilitado"** (relatado) em vez de aplicar uma configuração parcial presumida; preste atenção para não sobrescrever uma função com o mesmo nome de branch de uma função padrão (por exemplo, mapear `main` para integration enquanto o archive padrão ainda é `main`), o que gera erro de sobreposição — substitua ou remova a outra função também.
+- **Validação**: entradas de funções sobrepostas são rejeitadas; regex inválida é rejeitada. **Qualquer erro de configuração reverte o projeto para "não habilitado"** (relatado) em vez de aplicar uma configuração parcial presumida; preste atenção para não sobrescrever uma função com o mesmo nome de branch de uma função padrão (por exemplo, mapear `main` para integration enquanto o archive padrão ainda é `main`), o que gera erro de sobreposição — limpe explicitamente a função opcional não utilizada com `[]` ou `null` (ex.: `"archive": []`) ou mapeie-a para outro lugar.
 - **Modo estrito (strict)**: por padrão, uma configuração corrompida emite aviso no stderr uma vez e permite a execução do comando (fail-open, para que um erro de digitação não trave seu ferramental). `"strict": true` faz erros de configuração e erros internos resultarem em **bloqueio** (fail-closed) — indicado para repositórios de alto risco. Um `enabled: false` explícito permanece silencioso; a *ausência* do arquivo não é mais um erro — os padrões integrados (develop+main) entram em vigor.
 
 ---
@@ -422,16 +422,16 @@ O comando `wire` lê o arquivo de configuração existente (se houver), mescla a
 
 ```ts
 // OpenCode — `.opencode/plugins/gitflow-guard.ts` (uma cópia do `opencode/gitflow-guard.ts` incluído no pacote;
-// o OpenCode 1.18+ removeu o hooks.yaml — o ponto de extensão agora é o diretório plugins, evento
-// `tool.execute.before`, onde lançar erro = negar; `wire --client opencode` copia este arquivo para você)
+// plugin V2 do OpenCode 2.x `{ id: 'gitflow-guard', setup(ctx) }` usando `ctx.tool.hook('execute.before', ...)`
+// em `shell` / `bash` / `powershell`, onde lançar erro = negar; `wire --client opencode` copia, auto-ancora
+// e migra no lugar instalações V1 legadas)
 ```
 `gitflow-guard wire --client opencode` grava este arquivo a partir do pacote; não é recomendado escrevê-lo manualmente.
 
 ```jsonc
-// Antigravity (Google) — .agents/hooks.json
+// Antigravity (Google) — .agents/hooks.json (global: ~/.gemini/config/hooks.json)
 // (o processo do hook do agy roda com cwd = o diretório do arquivo de configuração do hook, então um bin/… relativo não pode ser resolvido;
-// o `wire` grava um caminho absoluto no escopo do projeto e, no escopo global, o gitflow-guard instalado no PATH.
-// A forma de instalação global é mostrada aqui.)
+// o `wire` sempre grava o caminho absoluto auto-ancorado do runner do pacote instalado tanto no escopo do projeto quanto no global.)
 {
   "gitflow-guard": {
     "PreToolUse": [
@@ -441,9 +441,9 @@ O comando `wire` lê o arquivo de configuração existente (se houver), mescla a
 }
 ```
 
-O Cursor usa a mesma estrutura de hook — o `wire` grava o arquivo dele para você:
+O Cursor usa seu próprio esquema plano de hooks — `wire --client cursor` o grava para você:
 
-- **Cursor** — `.cursor/hooks.json` (`hooks.beforeShellExecution`)
+- **Cursor** — `.cursor/hooks.json` (`{ "version": 1, "hooks": { "beforeShellExecution": [{ "command": "node <runner> check --platform cursor" }] } }`)
 
 > `<npm-global>/agents-gitflow-guard/bin/...` é um marcador de posição — o `wire` o resolve, no momento da fiação, para o caminho absoluto do runner do próprio pacote instalado (totalmente auto-ancorado: sem expansão de variáveis do cliente, sem suposição sobre o diretório de trabalho do hook, sem dependência do PATH, nada a implantar no repositório de destino). Atualizando de ≤ 0.0.41? Execute `wire` novamente uma vez por cliente — as entradas antigas (modelo de variável / caminho relativo / forma PATH) são migradas no lugar.
 
@@ -453,7 +453,7 @@ O Cursor usa a mesma estrutura de hook — o `wire` grava o arquivo dele para vo
   ```bash
   dsh plugin --profile web add agents-gitflow-guard
   ```
-  Em seguida, reinicie o DSH. O pacote declara `dsh.bundle.patch`, portanto o `dsh plugin add` o monta automaticamente como uma camada de perfil sem necessidade de edição manual. Atualizações seguem o mesmo comando e reinicialização.
+  Em seguida, reinicie o DSH. O pacote declara `dsh.bundle.patch` (compatível com DSH `0.1.x`–`0.3.x`), portanto o `dsh plugin add` o monta automaticamente como uma camada de perfil sem necessidade de edição manual. Atualizações seguem o mesmo comando e reinicialização.
 
 - **Pi**:
   O Pi carrega extensões em processo (sem payload via stdin, sem hook de subprocesso). Instale o ponto de entrada distribuído no projeto e mantenha o pacote em devDependencies:
@@ -506,12 +506,14 @@ npm link
 
 ### 5. Mecanismo de Hook e Notas Técnicas
 
-- **Protocolo de plataforma**: O hook lê o payload em stdin e responde de acordo com o protocolo da plataforma:
-  - **Claude Code / OpenCode**: `exit 2` (stderr contém o motivo e os passos acionáveis).
-  - **Codex**: stdout JSON `{"hookSpecificOutput":{"permissionDecision":"deny",...}}`.
-  - **Antigravity**: stdout JSON `{"decision":"deny","reason":...}` com `exit 0` (exigência do Antigravity).
-  - **Cursor**: stdout JSON `{"permission":"deny","user_message":...,"agent_message":...}` com `exit 0`.
-  - **Pi**: Extensão em processo ouvindo o evento `tool_call` e negando via `{ block: true, reason }`.
+- **Protocolo de plataforma**: Cada cliente intercepta a execução pré-ferramenta usando seu protocolo nativo:
+  - **Claude Code**: hook stdin que retorna `exit 2` (stderr contém o motivo e os passos acionáveis).
+  - **Codex**: hook stdin que retorna JSON em stdout `{"hookSpecificOutput":{"permissionDecision":"deny",...}}` com `exit 0`.
+  - **Antigravity**: hook stdin que retorna JSON em stdout `{"decision":"deny","reason":...}` com `exit 0` (exigência do Antigravity).
+  - **Cursor**: hook stdin `beforeShellExecution` que retorna JSON em stdout `{"permission":"deny","user_message":...,"agent_message":...}` com `exit 0`.
+  - **OpenCode**: plugin V2 do OpenCode 2.x (`{ id: 'gitflow-guard', setup(ctx) }` + `ctx.tool.hook('execute.before', ...)`) interceptando `shell` / `bash` / `powershell` e lançando erro ao negar (invocando internamente `check --platform opencode` via JSON em stdin).
+  - **DSH**: plugin Cordis em processo (`tools/pre-execute`, compatível com DSH `0.1.x`–`0.3.x`) negando via `{ kind: 'deny', reason }`.
+  - **Pi**: extensão em processo ouvindo o evento `tool_call` e negando via `{ block: true, reason }`.
 
 - **Execução pré-ferramenta**: Apenas o evento pré-ferramenta é interceptado; o guardião bloqueia *antes* que os comandos sejam executados, eliminando a necessidade de hooks pós-ferramenta ou etapas de limpeza de permissões.
 - **Resolução de PATH para o executável**: A instalação global (`npm i -g`) provê o binário `gitflow-guard`. O `wire` ancora cada hook ao caminho absoluto do runner do próprio pacote instalado, então o hook continua funcionando mesmo quando o runner do agente não herda o seu `PATH` interativo.
@@ -621,7 +623,7 @@ npm test                # testes unitários: classify / gate / config / cli / re
 npm run typecheck       # tsc --noEmit, 0 erros
 npm run build           # tsdown → lib/ (CLI e plugin compartilham a compilação)
 npm run check:pins      # valida se a versão do package.json coincide com o cabeçalho do CHANGELOG e versões fixadas nos READMEs
-npm run check:readmes   # valida se todos os 11 READMEs permanecem estruturalmente simétricos (44 cabeçalhos / 7 tabelas / 17 itens no índice)
+npm run check:readmes   # valida se todos os 11 READMEs permanecem estruturalmente simétricos (45 cabeçalhos / 7 tabelas / 18 itens no índice)
 npm run verify:matrix   # regressão contínua entre agentes: lógica DSH + locale zh + hooks multi-cliente + extensão Pi
 npm run test:git-matrix # matriz de decisão git com 169 casos contra repositórios reais
 npm run test:realflow   # ciclo de vida de branch de feature de ponta a ponta contra um remoto real

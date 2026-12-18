@@ -1,14 +1,14 @@
 # Antigravity 实机测试用例
 
 > stdin hook:Antigravity(Google 编码 agent,2.0 已并入 Gemini CLI)触发 `run_command` 的 PreToolUse 时,读 `.agents/hooks.json`,以 **exit 0 + stdout `{decision:"deny", reason}`** 表达拦截。
-> 实现细节见 `docs/design/antigravity.md`;协议见 `.agents/hooks/references/antigravity.md`。
+> 权威设计规格见 `docs/design.md`(本机可选私有草稿 `docs/design/antigravity.md` 已 gitignore); 协议见 `.agents/hooks/references/antigravity.md`。
 > 实机测试证据见 `docs/e2e/TestResult/antigravity.md`。
 
 ## 前置条件
 
 - 本机 `antigravity`(或 `agy`)CLI 可用且已登录;冒烟通过为准。
 - 受控测试仓库(见总览)。
-- wire 落位:`gitflow-guard wire --client antigravity --project --yes`(生成 `.agents/hooks.json`,hook 命令为仓库根绝对路径)。
+- wire 落位:`gitflow-guard wire --client antigravity --project --yes`(生成 `.agents/hooks.json`, hook 命令为本机安装包 runner 绝对路径)。
 - 会话模式:`agy --add-dir <repo> --dangerously-skip-permissions --print="..."`。
 
 ## 用例
@@ -37,7 +37,7 @@
 
 | ID | 操作 | 期望 |
 |---|---|---|
-| AGY-C1 | `gitflow-guard wire --client antigravity --project --yes` | 输出实验支持提示(experimental);`.agents/hooks.json` 出现 `gitflow-guard.PreToolUse` + `matcher: run_command` + `check --platform antigravity` |
+| AGY-C1 | `gitflow-guard wire --client antigravity --project --yes` | `.agents/hooks.json` 出现 `gitflow-guard.PreToolUse` + `matcher: run_command` + 自锚定 `check --platform antigravity`(已摘除 experimental 标注) |
 | AGY-C2 | 再次执行 wire | 幂等 already |
 | AGY-C3 | `wire --client antigravity --project --unwire --yes` | `gitflow-guard` 键被移除 |
 | AGY-C4 | `gitflow-guard status` | 接线提示不含 antigravity |

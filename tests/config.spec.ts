@@ -314,4 +314,32 @@ describe('config: worktree 保护配置合并与校验', () => {
     expect(config).toBeNull()
     expect(errors.some((e) => e.includes('worktree'))).toBe(true)
   })
+
+  it('合并默认与显式清空可选角色(archive: null / []): trunk 用户可将 main 映射到 integration/production', () => {
+    const asIntegrationNull = mergeConfig({ branches: { integration: ['main'], archive: null } })
+    expect(asIntegrationNull.errors).toEqual([])
+    expect(asIntegrationNull.config!.branches.integration.branches).toEqual(['main'])
+    expect(asIntegrationNull.config!.branches.archive).toBeUndefined()
+
+    const asIntegrationEmpty = mergeConfig({ branches: { integration: ['main'], archive: [] } })
+    expect(asIntegrationEmpty.errors).toEqual([])
+    expect(asIntegrationEmpty.config!.branches.integration.branches).toEqual(['main'])
+    expect(asIntegrationEmpty.config!.branches.archive).toBeUndefined()
+
+    const asProdNull = mergeConfig({ branches: { production: ['main'], archive: null } })
+    expect(asProdNull.errors).toEqual([])
+    expect(asProdNull.config!.branches.production?.branches).toEqual(['main'])
+    expect(asProdNull.config!.branches.archive).toBeUndefined()
+  })
+
+  it('严格类型校验: 数组根/数组 branches/非法 enabled/featurePattern/ci/worktree 均报错', () => {
+    expect(mergeConfig([]).errors.length).toBeGreaterThan(0)
+    expect(mergeConfig({ branches: ['develop'] }).errors.some((e) => e.includes('branches'))).toBe(true)
+    expect(mergeConfig({ enabled: 'false' }).errors.some((e) => e.includes('enabled'))).toBe(true)
+    expect(mergeConfig({ featurePattern: '' }).errors.some((e) => e.includes('featurePattern'))).toBe(true)
+    expect(mergeConfig({ featurePattern: 123 }).errors.some((e) => e.includes('featurePattern'))).toBe(true)
+    expect(mergeConfig({ ci: 'yes' }).errors.some((e) => e.includes('ci'))).toBe(true)
+    expect(mergeConfig({ ci: { enabled: 'yes' } }).errors.some((e) => e.includes('ci.enabled'))).toBe(true)
+    expect(mergeConfig({ worktree: [] }).errors.some((e) => e.includes('worktree'))).toBe(true)
+  })
 })

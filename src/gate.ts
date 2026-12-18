@@ -59,13 +59,15 @@ export function decide(classified: Classified, facts: GateFacts, config: GuardCo
         ? deny(t('denyDeleteOrForce.why', { branch: classified.branch ?? '' }), t('denyDeleteOrForce.next'))
         : { kind: 'allow' }
     case 'ref-update':
-      return decideRefUpdate(classified, config, t)
-    case 'ref-move':
-      // 本地改写当前分支 tip(reset/rebase/amend/filter-branch): 与 local-merge 同型 ——
-      // 受保护分支上一律拒绝(改写即绕过 PR/MR), feature/other 上自由
-      return isProtected(roleOfBranch(facts.currentBranch, config))
+      return decideRefUpdate(classified, facts, config, t)
+    case 'ref-move': {
+      // 本地改写分支 tip(reset/rebase/amend/filter-branch/cherry-pick/revert): 与 local-merge 同型 ——
+      // 显式目标分支(如 2 参 rebase <upstream> <branch>)或当前分支受保护时一律拒绝, feature/other 上自由
+      const target = classified.branch ?? facts.currentBranch
+      return isProtected(roleOfBranch(target, config))
         ? deny(t('refMoveProtected.why'), t('refMoveProtected.next'))
         : { kind: 'allow' }
+    }
     case 'alias-smuggle':
       // 带外别名通道(--config-env / GIT_CONFIG_KEY_n)的别名值不可见, 无法展开判定 —— 保守拒绝
       return deny(t('aliasSmuggle.why'), t('aliasSmuggle.next'))
@@ -80,7 +82,15 @@ export function decide(classified: Classified, facts: GateFacts, config: GuardCo
   }
 }
 
-function decideRefUpdate(c: Extract<Classified, { kind: 'ref-update' }>, config: GuardConfig, t: T): GateDecision {
+function decideRefUpdate(c: Extract<Classified, { kind: 'ref-update' }>, facts: GateFacts, config: GuardConfig, t: T): GateDecision {
+  // 1 参 `git branch -m <new>` 改名的是执行时当前分支(受前置 checkout 模拟影响), 优先取 facts.currentBranch
+  if (c.fromCurrentBranch) {
+    const target = facts.currentBranch ?? c.branch
+    if (target == null) return { kind: 'allow' }
+    return isProtected(roleOfBranch(target, config))
+      ? deny(t('refUpdateProtected.why', { branch: target }), t('refUpdateProtected.next'))
+      : { kind: 'allow' }
+  }
   // 目标未知(如 update-ref --stdin)无法静态确认不会改写受保护分支, 保守拒绝
   if (c.branch == null) {
     return deny(t('refUpdateUnknown.why'), t('refUpdateUnknown.next'))
@@ -151,8 +161,7 @@ function checkUpstreamSynced(facts: GateFacts, config: GuardConfig, t: T): GateD
 
 function decideMerge(c: Extract<Classified, { kind: 'local-merge' }>, facts: GateFacts, config: GuardConfig, t: T): GateDecision {
   const currentRole = roleOfBranch(facts.currentBranch, config)
-  const source = c.source
-  const sourceRole = source ? roleOfBranch(source, config) : null
+  const sources = c.sources && c.sources.length > 0 ? c.sources : c.source != null ? [c.source] : []
 
   // 在 production/archive 上合入: 仅用户亲手
   if (currentRole === 'production' || currentRole === 'archive') {
@@ -162,10 +171,10 @@ function decideMerge(c: Extract<Classified, { kind: 'local-merge' }>, facts: Gat
     )
   }
 
-  // 在 integration/preview 上合入
+  // 在 integration/preview 上合入: 多分支章鱼合并逐一校验, 任一来源为非受保护分支即按 update 模式拦截
   if (currentRole === 'integration' || currentRole === 'preview') {
-    if (source != null && (sourceRole == null || !isProtected(sourceRole))) {
-      // 来源是 feature/other: 按该角色的 update 模式判断
+    if (sources.some((s) => !isProtected(roleOfBranch(s, config)))) {
+      // 来源含 feature/other: 按该角色的 update 模式判断
       const role = currentRole === 'integration' ? config.branches.integration : config.branches.preview!
       if (role?.update !== 'flexible') {
         return deny(

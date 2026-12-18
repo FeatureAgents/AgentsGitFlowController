@@ -1,25 +1,32 @@
 # DSH plugin protocol (in-process, not a stdin hook)
 
-DSH is the only client that does **not** go through the stdin-payload / exit-code protocol used by Claude Code / Codex / OpenCode / Antigravity. It loads this package as an **in-process plugin**; there is no hook registration file and no stdin JSON.
+DSH and Pi are the two **in-process** clients that do **not** go through the external stdin-hook protocol used by Claude Code / Codex / Antigravity / Cursor (OpenCode also loads an in-process plugin that internally invokes the guard CLI). DSH loads this package directly as a Cordis plugin; there is no hook registration file and no stdin JSON.
 
 ## Mounting
 
 - Declared in `package.json` via the `"dsh": { "bundle": { "patch": "./patch.yml" } }` key.
+- Compatible with `@deepseek-ai/dsh-tools` `0.1.x`–`0.3.x` (`peerDependencies` widened across `^0.1.0-rc.5 || ^0.2.0-rc.0 || ^0.3.0-rc.0`, verified against DSH `0.3.0-rc.4` + Cordis `4.2.1`).
 - After `dsh plugin --profile web add agents-gitflow-guard`, the rows in `patch.yml` are applied into the profile layer (id `gitflow-guard`, name `agents-gitflow-guard`).
 - `patch.yml` config: `toolNames: ['pwsh', 'bash']` — which tool names the guard listens to (overridable per-id in the profile's `cordis.patch.yml`, also exposed as the plugin's `toolNames` plugin-config option).
 
 ## Interception (`apply()` in `src/index.ts`)
 
-- `apply(ctx)` registers a listener on the `tools/pre-execute` event.
-- The command text is read from `exec.arguments.command`; non-matching tool names and non-git repos fall through to `next()`.
-- The repository and current branch are resolved in the directory each gated segment actually runs in, not the session directory (`exec.agent.session.header.cwd`): the tool call's `workdir` argument (or `cwd`; relative to the session directory), then any leading `cd <dir>` / `pushd <dir>` joined by `&&`, `;` or a newline, then the `git -C <dir>` global options of that segment itself (`resolveSegmentCwds` in `src/classify.ts`, one directory per gated segment). When a repository with the guard enabled is involved (any resolved directory, or the session directory), the command is **denied** when the gated segments run in different directories, or when the directory of any gated segment cannot be determined statically (`$VAR`, command substitution, `~`, `cd -`, `popd`, globs, subshells and command groups, a `cd` followed by `||` / `|` / `&`, a dynamic `-C` value); an undeterminable step is harmless when no gated segment follows it (`git merge develop && cd $VAR`). The deny is audited and uses the repository's configured locale; without an enabled guard the command passes through as before. When all gated segments share one directory they are judged there, and a directory outside any repository falls back to the session directory's repository. Not resolved (out of scope): `cd` scoping inside command groups and subshells, directories inside wrappers (`env` / `sudo` / `sh -c` / `command` / `builtin`) and nested contexts (`$(...)`, backticks, shell keywords such as `then` / `do`), and `--git-dir` / `--work-tree` / `GIT_DIR` redirection.
+- `apply(ctx)` registers a listener on the `tools/pre-execute` event waterfall (arguments are frozen; DSH does not mutate `exec.arguments` here).
+- The command text is read from `exec.arguments.command`; non-matching tool names and non-gated commands fall through to `next()` via the classify fast path (no git queries for unrelated commands).
+- Repository and per-segment working directory resolution shares `resolveCommandRepo()` (`src/index.ts`) and `resolveSegmentCwds()` (`src/classify.ts`) with CLI `check`:
+  - Starts from the tool call's `workdir` (or `cwd`) argument relative to the session directory (`exec.agent.session.header.cwd`), falling back to the session directory.
+  - Tracks leading directory changes across POSIX and Windows shells: `cd` (including Windows `cd /d`), `pushd`, PowerShell `Set-Location` / `sl` / `Push-Location` / `Pop-Location` (with `-Path` / `-LiteralPath`), attached `-C<dir>` / `-c<k=v>`, `--git-dir` parent worktree inference (isolated from subsequent `-C` overrides and rejecting bare/worktree gitdirs), prefix wrappers (`env` / `sudo` / `command` / `nohup` / `xargs` / `exec` / `time` / `timeout` / `nice` / `eval`), and isolated recursive subshell (`sh` / `bash` / `powershell` / `pwsh` / `cmd`) and `{ ...; }` command-group tracking.
+  - When any candidate repository has the guard enabled, the command is **denied** (audited in the repository's configured locale) if gated segments resolve to different directories or if any gated segment's directory cannot be determined statically (`$VAR`, command substitution, `~`, `cd -`, `popd`, globs, `cd` followed by `||` / `|` / `&`, dynamic `-C`, `GIT_DIR` redirection). An undeterminable step with no subsequent gated segment (`git merge develop && cd $VAR`) is harmless.
+  - When all gated segments share one directory they are judged there; a resolved directory outside any repository falls back to the session directory's repository.
 - Deny is expressed **via the return value**: `{ kind: 'deny', reason: '<formatted two-line message>' }` — no exit code, no stdout JSON.
 - Allow is expressed by calling `next()` (pipeline continuation).
 
-## Degradation
+## Degradation & strict mode
 
-- Internal errors log an English warning (`gitflow-guard: gate internal error, allowed through: …`) and allow the command through (fail-open), matching the CLI behavior; `"strict": true` in the project config does not apply to the in-process path.
+- By default, broken config and internal errors log an English warning (`gitflow-guard: gate internal error, allowed through: …`) and allow the command through (fail-open), matching CLI `check`.
+- `"strict": true` in `gitflow-guard.config.json` **does apply** to the DSH in-process path (`src/index.ts`, aligned since `v0.1.9`): broken config and internal errors return `{ kind: 'deny', reason }` (fail-closed).
+- Git query timeouts (`RunnerTimeoutError`) always fail closed (`{ kind: 'deny', reason }`) regardless of `strict`.
 
 ## Reference chain
 
-- `patch.yml` (mount rows) · `package.json` (`dsh.bundle.patch`) · `src/index.ts` (`apply()`, `formatDeny`) — the three must stay consistent with this document.
+- `patch.yml` (mount rows) · `package.json` (`dsh.bundle.patch`) · `src/index.ts` (`apply()`, `resolveCommandRepo()`, `formatDeny()`) — the three must stay consistent with this document.

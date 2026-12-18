@@ -365,4 +365,40 @@ describe('accuracy: 对抗语料(Batch 1 加固样本)', () => {
       expect(items.some((c) => decide(c, { currentBranch: 'feature/x' }, cfg, t).kind === 'deny'), cmd).toBe(true)
     }
   })
+
+  it('Wave 1 绕过封堵回归: --repo+--tags / 2 参 rebase / 选项值碰撞 / 转义子命令与分支 / 透明包装器', () => {
+    for (const cmd of [
+      'git push --repo origin develop --tags',
+      'git push --repo=origin develop --tags',
+      'git rebase feature/x develop',
+      'gh pr create --base develop --head develop --title -h',
+      'git p\\ush origin develop',
+      'git push origin dev\\elop',
+      'git p`ush origin develop',
+      'g`it push origin dev`elop',
+      'exec git push origin develop',
+      'time git push origin develop',
+      'timeout 10 git push origin develop',
+      'nice -n 5 git push origin develop',
+      'eval "git push origin develop"',
+      'sh -c"git push origin develop"',
+      'cmd /c"git push origin develop"',
+    ]) {
+      const items = classify(cmd, { currentBranch: 'feature/x' })
+      expect(
+        items.some((c) => decide(c, { currentBranch: 'feature/x' }, cfg, t).kind === 'deny'),
+        cmd,
+      ).toBe(true)
+    }
+    // pr-merge 选项值含 --help 仍被门禁校验(针对 archive PR 返回 deny)
+    const pm = classify('gh pr merge 42 --body --help', { currentBranch: 'feature/x' })[0]
+    expect(
+      decide(pm, { currentBranch: 'feature/x', resolvePrTarget: () => ({ role: 'archive', target: 'main', head: 'feature/x' }) }, cfg, t).kind,
+    ).toBe('deny')
+    // develop 上合并 -m --abort 与章鱼合并 main feature/x 均被拒绝
+    for (const mCmd of ['git merge -m --abort feature/x', 'git merge main feature/x']) {
+      const item = classify(mCmd, { currentBranch: 'develop' })[0]
+      expect(decide(item, { currentBranch: 'develop' }, cfg, t).kind, mCmd).toBe('deny')
+    }
+  })
 })

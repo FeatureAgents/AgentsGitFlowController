@@ -341,3 +341,45 @@ describe('gate: 工作区状态与上游偏离门禁 (worktree guard)', () => {
     expect(decide({ kind: 'pr-merge', pr: '10' }, prFacts, wtConfig).kind).toBe('deny')
   })
 })
+
+describe('gate: Wave 1 安全加固回归', () => {
+  it('ref-move 显式目标分支(2 参 rebase <upstream> <branch>): 目标受保护即 deny(即使当前在 feature)', () => {
+    expect(decide({ kind: 'ref-move', branch: 'develop' }, facts({ currentBranch: 'feature/x' }), config).kind).toBe('deny')
+    expect(decide({ kind: 'ref-move', branch: 'main' }, facts({ currentBranch: 'feature/x' }), config).kind).toBe('deny')
+    expect(decide({ kind: 'ref-move', branch: 'feature/y' }, facts({ currentBranch: 'feature/x' }), config).kind).toBe('allow')
+  })
+
+  it('local-merge 多分支章鱼合并(git merge main feature/x): 任一来源非受保护即 deny', () => {
+    expect(
+      decide({ kind: 'local-merge', source: 'main', sources: ['main', 'feature/x'] }, facts({ currentBranch: 'develop' }), config).kind,
+    ).toBe('deny')
+    expect(
+      decide({ kind: 'local-merge', source: 'main', sources: ['main', 'ita1'] }, facts({ currentBranch: 'develop' }), config).kind,
+    ).toBe('allow')
+  })
+
+  it('ref-update fromCurrentBranch=true: 优先取模拟后的 facts.currentBranch', () => {
+    expect(
+      decide(
+        { kind: 'ref-update', branch: 'feature/x', delete: false, fromCurrentBranch: true },
+        facts({ currentBranch: 'develop' }),
+        config,
+      ).kind,
+    ).toBe('deny')
+    expect(
+      decide(
+        { kind: 'ref-update', branch: 'develop', delete: false, fromCurrentBranch: true },
+        facts({ currentBranch: 'feature/x' }),
+        config,
+      ).kind,
+    ).toBe('allow')
+    // detached HEAD 时 1 参改名无当前分支可改, 不误报 refUpdateUnknown
+    expect(
+      decide(
+        { kind: 'ref-update', branch: null, delete: false, fromCurrentBranch: true },
+        facts({ currentBranch: null }),
+        config,
+      ).kind,
+    ).toBe('allow')
+  })
+})

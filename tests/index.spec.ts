@@ -436,7 +436,6 @@ describe('evaluateCommand: 超时熔断的消费端接线', () => {
 
 describe('apply: DSH 插件降级路径(P0-1)', () => {
   it('DSH 插件 apply: 挂载 pre-execute 并正确透传', async () => {
-    const dir = tempRepo()
     let handler: ((exec: unknown, next: () => Promise<unknown>) => Promise<unknown>) | null = null
     const mockCtx = {
       on(event: string, fn: typeof handler) {
@@ -884,5 +883,74 @@ describe('apply: 按命令实际运行的目录判定(workdir 参数 / cd / git 
     await expectAllow(main, { command: `env git -C ${wt} merge develop` })
     await expectDeny(wt, { command: `env git -C ${main} merge feature/wt` }, /archive/i)
     await expectDeny(main, { command: `bash -c "cd ${wt} && git merge develop" && git push origin feature/wt` }, /different directories/i)
+  })
+
+  it('Wave 1 端到端回归: 链式 checkout+branch -m / 2 参 rebase / 章鱼合并 / allowUntracked 零 status 触发 / GIT_DIR 跨仓', async () => {
+    // 链式 checkout develop && branch -m tmp → 拒绝
+    const rRename = await evaluateCommand('git checkout develop && git branch -m tmp', {
+      repoRoot: main,
+      currentBranch: 'feature/wt',
+    })
+    expect(rRename.outcome).toBe('deny')
+
+    // feature 上执行 2 参 rebase 指向 main → 拒绝
+    const rRebase = await evaluateCommand('git rebase feature/wt main', {
+      repoRoot: main,
+      currentBranch: 'feature/wt',
+    })
+    expect(rRebase.outcome).toBe('deny')
+
+    // develop 上执行章鱼合并 git merge main feature/wt → 拒绝
+    const rMerge = await evaluateCommand('git merge main feature/wt', {
+      repoRoot: main,
+      currentBranch: 'develop',
+    })
+    expect(rMerge.outcome).toBe('deny')
+
+    // GIT_DIR 指向主仓(.git) → 按主仓(archive=main)拦截
+    await expectDeny(wt, { command: `GIT_DIR="${join(main, '.git')}" git merge feature/wt` }, /archive/i)
+
+    // GIT_DIR 指向禁用仓但被 env -u GIT_DIR / env -i 清除 → 仍按当前受保护主仓拦截(不可欺骗归属)
+    const disabled = tempRepo({ enabled: false })
+    try {
+      await expectDeny(
+        main,
+        { command: `GIT_DIR="${join(disabled, '.git')}" env -u GIT_DIR git merge feature/wt` },
+        /archive/i,
+      )
+      await expectDeny(
+        main,
+        { command: `GIT_DIR="${join(disabled, '.git')}" env -i git merge feature/wt` },
+        /archive/i,
+      )
+    } finally {
+      rmSync(disabled, { recursive: true, force: true })
+    }
+
+    // 仅配 allowUntracked: false 且 requireCleanOnPr/Merge 均 false 时不触发 git status
+    const noWtDir = tempRepo({
+      enabled: true,
+      featurePattern: 'feature/[\\w-]+',
+      branches: { integration: ['develop'], archive: ['main'] },
+      worktree: { requireCleanOnPr: false, requireCleanOnMerge: false, allowUntracked: false },
+    })
+    try {
+      const seenCalls: string[][] = []
+      const spyRunner: Runner = {
+        async run(args) {
+          seenCalls.push(args)
+          return { code: 0, stdout: '', stderr: '' }
+        },
+      }
+      const r = await evaluateCommand('gh pr create --base develop', {
+        repoRoot: noWtDir,
+        runner: spyRunner,
+        currentBranch: 'feature/wt',
+      })
+      expect(r.outcome).toBe('allow')
+      expect(seenCalls.some((a) => a[0] === 'status')).toBe(false)
+    } finally {
+      rmSync(noWtDir, { recursive: true, force: true })
+    }
   })
 })

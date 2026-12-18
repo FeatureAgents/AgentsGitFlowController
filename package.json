@@ -1,6 +1,6 @@
 {
   "name": "agents-gitflow-guard",
-  "version": "0.1.11",
+  "version": "0.1.12",
   "description": "A configurable branch-role guard for AI coding agents (DSH / Claude Code / Codex / OpenCode / Antigravity / Pi / Cursor) — zero-config defaults (develop+main) out of the box, deep-merge override, per-client native hooks via gitflow-guard wire/setup, and worktree guards (clean working tree + upstream divergence) for safe merges and PRs; integration/preview/production/archive, each with its own update rules",
   "license": "MIT",
   "type": "module",
@@ -98,7 +98,7 @@
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.0.1",
-    "@deepseek-ai/dsh-tools": "^0.1.0-rc.5"
+    "@deepseek-ai/dsh-tools": "^0.1.0-rc.5 || ^0.2.0-rc.0 || ^0.3.0-rc.0"
   },
   "peerDependenciesMeta": {
     "@deepseek-ai/cordis": {
@@ -115,7 +115,6 @@
     "@deepseek-ai/dsh-scope": "^0.1.0-rc.6",
     "@deepseek-ai/dsh-session": "^0.1.0-rc.6",
     "@deepseek-ai/dsh-tools": "^0.1.0-rc.5",
-    "@types/comment-json": "^2.4.1",
     "@types/node": "^22",
     "comment-json": "^5.0.0",
     "tsdown": "^0.22.2",

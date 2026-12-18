@@ -1,7 +1,7 @@
 # Codex 实机测试用例
 
 > stdin hook:Codex 会话在项目目录内触发 Bash(matcher `^Bash$`)时,读 `.codex/hooks.json` 的 PreToolUse hook,以 **exit 0 + stdout JSON**(`permissionDecision`)表达拦截。
-> 实现细节见 `docs/design/codex.md`;协议见 `.agents/hooks/references/codex.md`。
+> 权威设计规格见 `docs/design.md`(本机可选私有草稿 `docs/design/codex.md` 已 gitignore); 协议见 `.agents/hooks/references/codex.md`。
 > 结果证据写入 `TestResult/codex.md`。
 
 ## 前置条件

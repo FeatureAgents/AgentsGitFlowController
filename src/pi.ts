@@ -62,20 +62,69 @@ export function resolvePiBin(env: NodeJS.ProcessEnv = process.env): string[] {
   return [process.execPath, resolveRunnerPath()]
 }
 
-// 快路径: 无 git 系关键词不 spawn; 权威判定仍在守卫内核(CLI check 的 classify 快路径)
-const GITISH = /\b(?:git|gh|glab)\b|gitflow-guard/
+// 快路径: 无 git 系关键词不 spawn; 权威判定仍在守卫内核(CLI check 的 classify 快路径)。
+// 大小写不敏感(/i)并先剥离引号/反斜杠/反引号再匹配, 防止 GIT / g\it / g"i"t / g'i't / g`it 绕过快路径。
+const GITISH = /\b(?:git|gh|glab)\b|gitflow-guard/i
+
+function maybeGitCommand(command: string): boolean {
+  if (GITISH.test(command)) return true
+  return GITISH.test(command.replace(/['"`\\]/g, ''))
+}
+
+function isScriptFile(p: string): boolean {
+  return /\.(?:mjs|js|cjs)$/i.test(p)
+}
+
+function isWindowsBatchFile(p: string): boolean {
+  return /\.(?:cmd|bat)$/i.test(p)
+}
 
 function execFileResult(cmd: string, args: string[], cwd: string): Promise<PiRunResult> {
   return new Promise((resolve) => {
     // 外层超时必须高于守卫内核的最坏预算(branch + status + rev-list ≈ 30s): 否则外层会抢在内层熔断产出 deny 之前杀进程
     // killSignal 用 SIGKILL: 忽略 SIGTERM 的子进程不能拖垮超时熔断
-    execFile(cmd, args, { cwd, timeout: 45_000, killSignal: 'SIGKILL' }, (err, stdout, stderr) => {
-      const e = err as (NodeJS.ErrnoException & { killed?: boolean }) | null
-      // 非零退出码为数字; spawn 失败(如 ENOENT)是字符串, 归为 -1
-      const code = e && typeof e.code === 'number' ? e.code : e ? -1 : 0
-      const timedOut = !!e && e.killed === true && typeof e.code !== 'number'
-      resolve({ code, stdout: String(stdout ?? ''), stderr: String(stderr ?? ''), ...(timedOut ? { timedOut: true } : {}) })
-    })
+    let execBin = cmd
+    let execArgs = args
+    let stdinPayload: string | null = null
+    let windowsVerbatimArguments = false
+
+    // GITFLOW_GUARD_BIN 指向 .mjs/.js/.cjs 脚本时直接由当前 node 进程执行(Windows 无法 execFile 直接启动脚本)
+    if (isScriptFile(cmd)) {
+      execBin = process.execPath
+      execArgs = [cmd, ...args]
+    } else if (process.platform === 'win32' && isWindowsBatchFile(cmd)) {
+      // Windows .cmd/.bat 不能走 execFile(EINVAL) 也不应走 shell:true+args(触发 Node 22+ DEP0190):
+      // 改为直连 cmd.exe /d /s /c + windowsVerbatimArguments; check --command 形态转经 stdin JSON 传递, 杜绝 cmd 元字符注入
+      execBin = process.env.ComSpec || 'cmd.exe'
+      windowsVerbatimArguments = true
+      const cmdIdx = args.indexOf('--command')
+      if (args[0] === 'check' && cmdIdx >= 0 && args[cmdIdx + 1] != null) {
+        const command = args[cmdIdx + 1]
+        const cleanArgs = args.filter((_, i) => i !== cmdIdx && i !== cmdIdx + 1)
+        execArgs = ['/d', '/s', '/c', `"${['"' + cmd.replace(/"/g, '""') + '"', ...cleanArgs].join(' ')}"`]
+        stdinPayload = JSON.stringify({ tool_input: { command }, cwd })
+      } else {
+        const quoted = [cmd, ...args].map((a) => `"${a.replace(/"/g, '""')}"`).join(' ')
+        execArgs = ['/d', '/s', '/c', `"${quoted}"`]
+      }
+    }
+
+    const child = execFile(
+      execBin,
+      execArgs,
+      { cwd, timeout: 45_000, killSignal: 'SIGKILL', ...(windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}) },
+      (err, stdout, stderr) => {
+        const e = err as (NodeJS.ErrnoException & { killed?: boolean }) | null
+        // 非零退出码为数字; spawn 失败(如 ENOENT)是字符串, 归为 -1
+        const code = e && typeof e.code === 'number' ? e.code : e ? -1 : 0
+        const timedOut = !!e && e.killed === true && typeof e.code !== 'number'
+        resolve({ code, stdout: String(stdout ?? ''), stderr: String(stderr ?? ''), ...(timedOut ? { timedOut: true } : {}) })
+      },
+    )
+    if (stdinPayload != null) {
+      child.stdin?.on('error', () => {})
+      child.stdin?.end(stdinPayload)
+    }
   })
 }
 
@@ -93,7 +142,7 @@ export function createPiExtension(opts: PiExtensionOptions = {}): (pi: PiExtensi
       try {
         if (!toolNames.has(event.toolName)) return undefined
         const command = typeof event.input?.command === 'string' ? event.input.command : ''
-        if (!command || !GITISH.test(command)) return undefined
+        if (!command || !maybeGitCommand(command)) return undefined
         const res = await run(['check', '--platform', 'claude', '--command', command], ctx.cwd)
         // 守卫 CLI 经 claude 编码回答: exit 2 = 拒绝, stderr 即原因与下一步。
         // --platform claude 仅是守卫内部进程间契约的 deny 编码选择, 不是 Pi 的协议。
