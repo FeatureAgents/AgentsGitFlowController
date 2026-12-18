@@ -388,6 +388,13 @@ console.log('[G] Pi extension (tool_call block contract, real CLI)')
     check('放行: 非 git 命令(快路径)', fast === undefined, JSON.stringify(fast))
     const skip = await handler({ toolName: 'read', input: { command: 'git push origin develop' } }, ctx)
     check('放行: 非 bash/powershell 工具', skip === undefined, JSON.stringify(skip))
+    // 单值 .mjs bin 实弹(模拟 GITFLOW_GUARD_BIN 指向 .mjs, 走 isScriptFile → process.execPath)
+    let mjsHandler
+    createPiExtension({ bin: BIN })({ on: (_event, h) => (mjsHandler = h) })
+    const mjsDeny = await mjsHandler(evt('git push origin develop'), ctx)
+    check('单值 .mjs bin: 实弹拦截 Protected branch', mjsDeny?.block === true && /Protected branch/.test(mjsDeny.reason ?? ''), JSON.stringify(mjsDeny))
+    const mjsAllow = await mjsHandler(evt('git push origin feature/y'), ctx)
+    check('单值 .mjs bin: 实弹放行 feature 分支', mjsAllow === undefined, JSON.stringify(mjsAllow))
   } finally {
     if (savedBin !== undefined) process.env.GITFLOW_GUARD_BIN = savedBin
     rmSync(repo, { recursive: true, force: true })
