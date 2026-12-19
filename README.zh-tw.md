@@ -215,7 +215,7 @@ AI 寫碼 Agent 在你的程式碼倉庫裡工作。它透過系統提示詞、�
 
 #### 2. 攔截發生在執行前，不是執行後
 
-守衛掛載在各平台的 pre-tool 事件上 —— DSH 的 `tools/pre-execute`、Pi 的 `tool_call`、CLI 用戶端的 `PreToolUse` —— 這是指令分派*之前*的決策點。在此處 `deny`，指令**根本不會被執行**，Agent 只會看到被拒絕的回應。事後偵測（掃描日誌）無法作為強制手段 —— 因為損害早已造成。
+守衛掛載在各平台的 pre-tool 事件上 —— DSH 的 `tools/pre-execute`、Pi 的 `tool_call`、OpenCode 的 `execute.before`、Cursor 的 `beforeShellExecution`，以及 Claude Code / Codex / Antigravity 的 `PreToolUse` —— 這是指令分派*之前*的決策點。在此處 `deny`，指令**根本不會被執行**，Agent 只會看到被拒絕的回應。事後偵測（掃描日誌）無法作為強制手段 —— 因為損害早已造成。
 
 #### 3. 敏感合併在機制上只能由人操作
 
@@ -309,7 +309,7 @@ archive (可選，發布後由你親手歸檔)
     "integration": { "branches": ["develop"], "update": "pr" },  // 預設: ["develop"] — 省略即維持預設
     "preview":     { "branches": ["ita1"], "update": "pr" },     // 可選
     "production":  { "branches": ["prd"], "update": "pr", "mergeBy": "user" }, // 可選
-    "archive":     ["main"]                                      // 可选
+    "archive":     ["main"]                                      // 可選
   },
   "worktree": {                        // 可選: 工作區與上游基線門禁
     "requireCleanOnPr": false,         // 建立 PR 前要求暫存區與工作區乾淨 (預設 false)
@@ -325,7 +325,7 @@ archive (可選，發布後由你親手歸檔)
 
 - 每個角色既可使用**陣列**（簡寫），也可使用**物件** `{ branches, update?, mergeBy? }`。
 - `update`：`pr`（預設）= 只能透過 PR/MR 合入；`flexible` = 允許直推/本地合入（適用於小團隊）。
-- `mergeBy`（production）：`user`（預設）= 只能由你親手點擊合併；`anyone` = 允許放行 PR 合併。
+- `mergeBy`（四角色通用）：`user` = 只能由你親手點擊合併；`anyone` = 允許放行 PR 合併（預設：`integration` / `preview` 為 `anyone`；`production` / `archive` 為 `user`）。
 - **工作區與上游基準線門禁 (`worktree`)**：可選的狀態與偏離度守衛 —— `requireCleanOnPr: true` 在存在未提交變更（暫存或未暫存）時阻斷 PR 發起；`requireCleanOnMerge: true` 在工作區為髒狀態時阻斷本地與 PR 合併；`allowUntracked`（預設 `true`）零摩擦放行未追蹤檔案（`??`），在人機協作嚴格場景可設為 `false` 嚴格阻斷；`requireUpstreamSynced: true` 在目前分支落後上游基準線時阻斷 PR 建立。支援多段複合指令（例如 `git add . && git commit && gh pr create`）對後續指令段的乾淨狀態動態模擬。
 - 每個分支項目為精確名稱或正則表達式（自動識別）。**正則安全**：分支正則由專案作者提供並按原樣編譯，`featurePattern` 以整條分支名稱進行比對（編譯為 `^(?:<pattern>)$` 錨定），請撰寫覆蓋整串的運算式 —— `feature/`、裸 `fix` 這類子字串寫法不會命中，分支將落入 `other`。`featurePattern` 與分支項目另須避免災難性回溯寫法（例如 `(\w+)+` 這類巢狀量詞）。
 - **訊息語言**：預設為英文；加入 `"locale": "zh"` 切換為中文，或傳遞 `--locale <en|zh>` 給任意 `gitflow-guard` 子指令（優先順序：CLI 旗標 > 專案配置 > 英文）。所有使用者可見文案均遵循 locale —— 包含 `--help`、未知指令提示、稽核記錄為空的提示等 CLI 框架文字。
@@ -339,7 +339,7 @@ archive (可選，發布後由你親手歸檔)
   registerLocale('fr', fr)
   ```
 - **未註冊語言**：攔截路徑對未註冊的 `"locale"` 值會靜默回退為英文（此為刻意設計 —— hook 不應因文案缺失而卡住流程），拼寫錯誤因此容易被忽略；單行警告訊息會在 `gitflow-guard status` 中明確顯示。
-- **驗證機制**：重疊的角色配置將被拒絕；無效的正則表達式會報錯。**任何配置錯誤都會讓該專案的守衛回退為「未啟用」狀態並回報**（而不是套用半吊子的猜測配置）；請注意，若你覆蓋的角色包含與預設角色相同的分支名稱（例如將 `main` 映射為 integration，而預設 archive 仍為 `main`），將觸發重疊錯誤 —— 請一併覆蓋或移除另一個角色。
+- **驗證機制**：重疊的角色配置將被拒絕；無效的正則表達式會報錯。**任何配置錯誤都會讓該專案的守衛回退為「未啟用」狀態並回報**（而不是套用半吊子的猜測配置）；請注意，若你覆蓋的角色包含與預設角色相同的分支名稱（例如將 `main` 映射為 integration，而預設 archive 仍為 `main`），將觸發重疊錯誤 —— 可用 `[]` 或 `null` 顯式清空不用的可選預設角色（例如 `"archive": []`），或將其映射至其他分支。
 - **嚴格模式 (Strict mode)**：預設情況下損壞的配置會在 stderr 輸出一次警告後放行指令（fail-open，避免單一打字錯誤導致工具鏈中斷）；`"strict": true` 會將配置異常與內部錯誤反轉為**攔截**（fail-closed）—— 適用於高風險倉庫。顯式的 `enabled: false` 保持靜默；而*檔案不存在*不再視為錯誤 —— 內建預設配置 (develop+main) 直接生效。
 
 ---
@@ -422,15 +422,15 @@ gitflow-guard wire --client cursor --project --yes
 
 ```ts
 // OpenCode — `.opencode/plugins/gitflow-guard.ts` (隨套件 `opencode/gitflow-guard.ts` 的複本;
-// OpenCode 1.18+ 已移除 hooks.yaml，擴充點改為 plugins —— `tool.execute.before` 事件，
-// 拒絕語意 = 拋出異常; `wire --client opencode` 會自動複製該檔案)
+// OpenCode 2.x V2 外掛 `{ id: 'gitflow-guard', setup(ctx) }`，透過 `ctx.tool.hook('execute.before', ...)`
+// 攔截 `shell` / `bash` / `powershell`，拒絕語意 = 拋出異常；`wire --client opencode` 會自動複製、自錨定並原位遷移舊版 V1)
 ```
 `gitflow-guard wire --client opencode` 會自動從套件內寫入此檔案；非必要不建議手動編寫。
 
 ```jsonc
-// Antigravity (Google) — .agents/hooks.json
-// (agy hook 進程 cwd = hook 設定檔所在目錄，相對 bin/… 會解析失敗; `wire` 專案級寫絕對路徑、
-// 全域寫 PATH 上的 gitflow-guard。此處展示全域安裝形態。)
+// Antigravity (Google) — .agents/hooks.json (全域: ~/.gemini/config/hooks.json)
+// (agy hook 進程 cwd = hook 設定檔所在目錄，相對 bin/… 會解析失敗；
+// `wire` 在專案層級與全域落位時均寫入本機安裝套件自身 runner 的自錨定絕對路徑。)
 {
   "gitflow-guard": {
     "PreToolUse": [
@@ -440,9 +440,9 @@ gitflow-guard wire --client cursor --project --yes
 }
 ```
 
-Cursor 使用相同的 hook 形態 —— `wire` 會替你寫入對應檔案：
+Cursor 使用獨立的扁平 hook 形態 —— `wire --client cursor` 會替你寫入對應檔案：
 
-- **Cursor** —— `.cursor/hooks.json`（`hooks.beforeShellExecution`）
+- **Cursor** —— `.cursor/hooks.json`（`{ "version": 1, "hooks": { "beforeShellExecution": [{ "command": "node <runner> check --platform cursor" }] } }`）
 
 > `<npm-global>/agents-gitflow-guard/bin/...` 僅為佔位 — `wire` 落位時解析為本機安裝套件自身 runner 的真實絕對路徑（完全自錨定：不依賴用戶端變數展開、不依賴 hook 行程 cwd、不依賴 PATH，目標儲存庫零部署）。從 ≤0.0.41 升級？對每個客戶端重跑一次 `wire`，舊形態條目（變數範本/相對路徑/PATH 形態）會被原位遷移。
 
@@ -452,7 +452,7 @@ Cursor 使用相同的 hook 形態 —— `wire` 會替你寫入對應檔案：
   ```bash
   dsh plugin --profile web add agents-gitflow-guard
   ```
-  安裝完成後重啟 DSH。套件已自帶 `dsh.bundle.patch` 宣告，`dsh plugin add` 會自動將其掛載為 profile 層，無需手動編輯 profile。日後升級亦採用相同指令並重啟。
+  安裝完成後重啟 DSH。套件已自帶 `dsh.bundle.patch` 宣告（相容 DSH `0.1.x`–`0.3.x`），`dsh plugin add` 會自動將其掛載為 profile 層，無需手動編輯 profile。日後升級亦採用相同指令並重啟。
 
 - **Pi**：
   Pi 以進程內擴充方式載入（無 stdin payload，亦無子進程 hook）。將隨套件發布的進入點安裝至專案中、並將套件保留於 devDependencies：
@@ -505,11 +505,13 @@ npm link
 
 ### 5. Hook 機制與協定細節
 
-- **平台協定規範**：Hook 從 stdin 讀取 payload 並依據各平台規範進行回應：
-  - **Claude Code / OpenCode**：`exit 2`（stderr 輸出攔截原因與下一步行動指引）。
-  - **Codex**：stdout 輸出 JSON `{"hookSpecificOutput":{"permissionDecision":"deny",...}}`。
-  - **Antigravity**：stdout 輸出 JSON `{"decision":"deny","reason":...}` 且維持 `exit 0`（平台要求）。
-  - **Cursor**：stdout 輸出 JSON `{"permission":"deny","user_message":...,"agent_message":...}` 且維持 `exit 0`。
+- **平台協定規範**：各用戶端在指令執行前透過原生協定進行攔截：
+  - **Claude Code**：stdin hook 回傳 `exit 2`（stderr 輸出攔截原因與下一步行動指引）。
+  - **Codex**：stdin hook 回傳 `exit 0` + stdout JSON `{"hookSpecificOutput":{"permissionDecision":"deny",...}}`。
+  - **Antigravity**：stdin hook 回傳 `exit 0` + stdout JSON `{"decision":"deny","reason":...}`（平台要求維持 exit 0）。
+  - **Cursor**：`beforeShellExecution` stdin hook 回傳 `exit 0` + stdout JSON `{"permission":"deny","user_message":...,"agent_message":...}`。
+  - **OpenCode**：OpenCode 2.x V2 外掛（`{ id: 'gitflow-guard', setup(ctx) }` + `ctx.tool.hook('execute.before', ...)`）攔截 `shell` / `bash` / `powershell` 並在拒絕時拋出異常（內部透過 stdin JSON 呼叫 `check --platform opencode`）。
+  - **DSH**：進程內 Cordis 外掛（`tools/pre-execute`，相容 DSH `0.1.x`–`0.3.x`）回傳 `{ kind: 'deny', reason }`。
   - **Pi**：進程內擴充監聽 `tool_call` 事件並回傳 `{ block: true, reason }`。
 
 - **僅攔截前置事件**：門禁在指令執行*前*即完成攔截，無需事後清理或消耗特許權杖。
@@ -620,7 +622,7 @@ npm test                # 單元測試: classify / gate / config / cli / repo / 
 npm run typecheck       # 型別檢查: tsc --noEmit, 0 Error
 npm run build           # 建置構建: tsdown → lib/ (CLI 與外掛共享)
 npm run check:pins      # 校驗 package.json 版本與 CHANGELOG 標題及版本範例一致
-npm run check:readmes   # 校驗 11 語系 README 結構對稱（44 標題 / 7 表格 / 17 TOC 項）
+npm run check:readmes   # 校驗 11 語系 README 結構對稱（45 標題 / 7 表格 / 18 TOC 項）
 npm run verify:matrix   # 連續回歸矩陣測試: DSH 邏輯 + zh 文案回歸 + 多平台 hook 編碼 + Pi 擴充
 npm run test:git-matrix # 169 項 git 決策矩陣（對真實儲存庫執行）
 npm run test:realflow   # feature 分支生命週期端到端（對真實遠端執行）

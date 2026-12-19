@@ -4,7 +4,7 @@
       {
         "matcher": "Bash",
         "hooks": [
-          { "type": "command", "command": "node ${CLAUDE_PROJECT_DIR}/bin/gitflow-guard.mjs check --platform claude" }
+          { "type": "command", "command": "node \"${CLAUDE_PROJECT_DIR}/bin/gitflow-guard.mjs\" check --platform claude" }
         ]
       }
     ]

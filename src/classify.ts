@@ -1,7 +1,7 @@
 // 命令识别层: 解析 agent 的 git/gh/gitflow-guard 命令文本, 输出结构化分类(纯函数)
 
 import { dirname, resolve } from 'node:path'
-import type { Classified, ClassifyContext, GuardCliClassified, LocalMergeClassified, PrCreateClassified, PrMergeClassified, PushClassified } from './types'
+import type { Classified, ClassifyContext, GuardCliClassified, PrCreateClassified, PrMergeClassified } from './types'
 
 /**
  * 嵌套展开深度上限: 超过后不再递归展开内层命令。
@@ -71,9 +71,16 @@ export function classify(command: string, ctx: ClassifyContext = {}): Classified
 
 function classifyDepth(command: string, ctx: ClassifyContext, depth: number, scope: AliasScope): Classified[] {
   const { plain, nested } = extractNested(command)
+  // PowerShell 反引号转义双解释: 成对反引号(含词内 g`it / 词首紧邻空白 git `push `origin develop)会被 POSIX 反引号替换拆开,
+  // 只要存在成对反引号即额外按剥离反引号后的文本分类, 仅并入非 other 项(不干扰常规 POSIX 反引号替换语义)
+  const psBacktickExtra =
+    depth < MAX_NESTED_DEPTH && nested.length > 0 && command.includes('`')
+      ? classifyDepth(command.replace(/`/g, ''), ctx, depth + 1, scope).filter((c) => c.kind !== 'other')
+      : []
   return [
     ...splitSegments(plain).flatMap((seg) => classifySegment(seg, ctx, depth, scope)),
     ...(depth >= MAX_NESTED_DEPTH ? [] : nested.flatMap((n) => classifyDepth(n, ctx, depth + 1, scope))),
+    ...psBacktickExtra,
   ]
 }
 
@@ -148,14 +155,138 @@ function resolveSegmentCwdsDepth(command: string, startDir: string | null, depth
       continue
     }
     if (!classify(text).some((c) => c.kind !== 'other')) continue
-    // 受门禁段: git(含经 env/sudo/command/nohup/xargs 剥壳后的 git)应用全局选项 -C / --git-dir; 非 git 工具只应用此前的 cd
+    // 受门禁段: git(含经 env/sudo/command/nohup/xargs/exec/time/timeout/nice 剥壳后的 git)应用全局选项 -C / --git-dir 与环境变量 GIT_DIR; 非 git 工具只应用此前的 cd
     if (innerName !== 'git') {
       out.push({ text, cwd: chainDir })
       continue
     }
-    out.push({ text, cwd: parseGitCwd(innerTokens.slice(1), chainDir) })
+    const envGitDir = extractEnvGitDir(tokens)
+    out.push({ text, cwd: parseGitCwd(innerTokens.slice(1), chainDir, envGitDir) })
   }
   return out
+}
+
+/** 从前导 VAR=val 或 env/sudo 赋值参数中提取 GIT_DIR 环境变量值(以最后一个为准, 贴合 shell 语义) */
+function extractEnvGitDir(tokens: string[]): string | null {
+  let found: string | null = null
+  let cur = tokens
+  while (cur.length > 0) {
+    const raw = cur[0]
+    if (/^[\w-][\w.-]*=/.test(raw)) {
+      const m = /^GIT_DIR=([\s\S]*)$/i.exec(raw)
+      if (m) found = m[1]
+      cur = cur.slice(1)
+      continue
+    }
+    const cmd = normalizeCommandName(raw)
+    if (cmd === 'env') {
+      const args = cur.slice(1)
+      let i = 0
+      while (i < args.length) {
+        const a = args[i]
+        if (a === '--') {
+          i++
+          break
+        }
+        if (a === '-i' || a === '--ignore-environment' || a === '-') {
+          found = null
+          i++
+          continue
+        }
+        if (a === '-u' || a === '--unset') {
+          const name = args[i + 1]
+          if (name && /^GIT_DIR$/i.test(name)) found = null
+          i += name != null ? 2 : 1
+          continue
+        }
+        if (a.startsWith('-u') && a.length > 2) {
+          if (/^GIT_DIR$/i.test(a.slice(2))) found = null
+          i++
+          continue
+        }
+        if (a.startsWith('--unset=')) {
+          if (/^GIT_DIR$/i.test(a.slice('--unset='.length))) found = null
+          i++
+          continue
+        }
+        if (/^[\w-]+=/.test(a)) {
+          const m = /^GIT_DIR=([\s\S]*)$/i.exec(a)
+          if (m) found = m[1]
+          i++
+          continue
+        }
+        if (a.startsWith('-')) {
+          if (!a.startsWith('--')) {
+            const flags = a.slice(1)
+            if (flags.includes('i')) found = null
+            const uIdx = flags.indexOf('u')
+            if (uIdx >= 0) {
+              const inline = flags.slice(uIdx + 1)
+              if (inline.length > 0) {
+                if (/^GIT_DIR$/i.test(inline)) found = null
+              } else {
+                const name = args[i + 1]
+                if (name && /^GIT_DIR$/i.test(name)) found = null
+                if (name != null) i++
+              }
+            }
+          }
+          i++
+          continue
+        }
+        break
+      }
+      cur = args.slice(i)
+      continue
+    }
+    if (cmd === 'sudo') {
+      const WITH_VALUE: ReadonlySet<string> = new Set(['-u', '--user', '-g', '--group', '-p', '--prompt'])
+      const args = cur.slice(1)
+      let i = 0
+      while (i < args.length) {
+        const a = args[i]
+        if (a === '--') {
+          i++
+          break
+        }
+        if (WITH_VALUE.has(a)) {
+          i += args[i + 1] != null ? 2 : 1
+          continue
+        }
+        if (/^[\w-]+=/.test(a)) {
+          const m = /^GIT_DIR=([\s\S]*)$/i.exec(a)
+          if (m) found = m[1]
+          i++
+          continue
+        }
+        if (a.startsWith('-')) {
+          i++
+          continue
+        }
+        break
+      }
+      cur = args.slice(i)
+      continue
+    }
+    if (cmd === 'exec') {
+      cur = stripExecArgs(cur.slice(1))
+      continue
+    }
+    if (cmd === 'nice') {
+      cur = stripNiceArgs(cur.slice(1))
+      continue
+    }
+    if (cmd === 'timeout') {
+      cur = stripTimeoutArgs(cur.slice(1))
+      continue
+    }
+    if (WRAPPERS.has(cmd)) {
+      cur = stripWrapperArgs(cur.slice(1))
+      continue
+    }
+    break
+  }
+  return found
 }
 
 /** 解析 cd / pushd / Set-Location / sl / Push-Location 的静态目标目录(popd / pop-location 一律返回 null) */
@@ -196,8 +327,8 @@ function parseCdTarget(name: string, args: string[]): string | null {
   return positionals.length === 1 ? staticDir(positionals[0]) : null
 }
 
-/** 推演受门禁 git 段全局选项中的 -C 与 --git-dir 目录(--git-dir 固定仓库目录后不再被后续 -C 覆盖) */
-function parseGitCwd(gitArgs: string[], startDir: string | null): string | null {
+/** 推演受门禁 git 段全局选项中的 -C / --git-dir 与环境变量 GIT_DIR 目录(--git-dir 优先于 GIT_DIR, 固定仓库目录后不再被后续 -C 覆盖) */
+function parseGitCwd(gitArgs: string[], startDir: string | null, envGitDir: string | null = null): string | null {
   let workDir = startDir
   let hasExplicitGitDir = false
   let explicitGitDir: string | null = null
@@ -229,7 +360,9 @@ function parseGitCwd(gitArgs: string[], startDir: string | null): string | null 
       break
     }
   }
-  return hasExplicitGitDir ? explicitGitDir : workDir
+  if (hasExplicitGitDir) return explicitGitDir
+  if (envGitDir != null) return resolveGitDir(workDir, envGitDir)
+  return workDir
 }
 
 /** 从 --git-dir 目标反推工作树目录: 仅常规 .git 目录(等于 .git 或以 /.git / \.git 结尾)可确定其父目录, 裸仓或 worktrees 等保守置 null */
@@ -448,11 +581,12 @@ function splitWithOperators(command: string): { text: string; op: string }[] {
 
 /** shell 解释器包装(sh/bash/zsh -c "<script>"): 脚本文本整体重分类 */
 const SHELLS: ReadonlySet<string> = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh'])
-/** 可剥离的执行前缀(env/nohup/xargs/command 及 VAR=x 赋值) */
-const WRAPPERS: ReadonlySet<string> = new Set(['env', 'command', 'nohup', 'xargs'])
-/** 已知可执行/内建命令名: 用于识别防 alias 反斜杠转义(如 g\it), 同时不破坏 Windows 路径 */
+/** 可剥离的执行前缀(env/nohup/xargs/command/time 及 VAR=x 赋值; exec/nice/timeout 单独剥离其带值选项) */
+const WRAPPERS: ReadonlySet<string> = new Set(['env', 'command', 'nohup', 'xargs', 'time'])
+/** 已知可执行/内建命令名: 用于识别防 alias 反斜杠/PowerShell 反引号转义(如 g\it / g`it), 同时不破坏 Windows 路径 */
 const KNOWN_COMMANDS: ReadonlySet<string> = new Set([
-  'git', 'gh', 'glab', 'gitflow-guard', 'env', 'sudo', ...WRAPPERS, ...SHELLS, 'powershell', 'pwsh', 'cmd', ...CD_COMMANDS,
+  'git', 'gh', 'glab', 'gitflow-guard', 'env', 'sudo', 'exec', 'nice', 'timeout', 'eval',
+  ...WRAPPERS, ...SHELLS, 'powershell', 'pwsh', 'cmd', ...CD_COMMANDS,
 ])
 
 function classifySegment(segment: string, ctx: ClassifyContext, depth: number, scope: AliasScope): Classified[] {
@@ -489,22 +623,31 @@ function hasAliasSmuggleTokens(tokens: string[]): boolean {
   )
 }
 
-/** 规范化可执行文件名: 兼容 / 与 \ 路径分隔符, 剥离 .exe/.cmd/.bat 后缀并转为小写(Windows 大小写不敏感); 识别非 Windows 路径的防 alias 反斜杠转义(如 g\it) */
+/** 规范化可执行文件名: 兼容 / 与 \ 路径分隔符, 剥离 .exe/.cmd/.bat 后缀并转为小写(Windows 大小写不敏感); 识别非 Windows 路径的防 alias 反斜杠/PowerShell 反引号转义(如 g\it / g`it) */
 function normalizeCommandName(rawCmd: string): string {
   const unquoted = rawCmd.replace(/^['"]|['"]$/g, '')
   const lastSep = Math.max(unquoted.lastIndexOf('/'), unquoted.lastIndexOf('\\'))
   const basename = lastSep >= 0 ? unquoted.slice(lastSep + 1) : unquoted
   const clean = basename.replace(/\.(exe|cmd|bat)$/i, '').toLowerCase()
   if (KNOWN_COMMANDS.has(clean)) return clean
-  if (unquoted.includes('\\') && !/^(?:[a-zA-Z]:\\|\.\.?\\|\\\\)/.test(unquoted) && !/\.(exe|cmd|bat)$/i.test(unquoted)) {
+  if (
+    (unquoted.includes('\\') || unquoted.includes('`')) &&
+    !/^(?:[a-zA-Z]:\\|\.\.?\\|\\\\)/.test(unquoted) &&
+    !/\.(exe|cmd|bat)$/i.test(unquoted)
+  ) {
     const slashBase = unquoted.slice(unquoted.lastIndexOf('/') + 1)
-    const unescaped = slashBase.replace(/\\/g, '').toLowerCase()
+    const unescaped = slashBase.replace(/[\\`]/g, '').toLowerCase()
     if (KNOWN_COMMANDS.has(unescaped)) return unescaped
   }
   return clean
 }
 
-/** 剥离前缀 VAR=x 赋值与 env / sudo / command / nohup / xargs 包装器 */
+/** 剥离 git 子命令或分支/refspec 名中的 POSIX 反斜杠或 PowerShell 反引号转义(git 子命令与标准分支名不含 \ 与 `) */
+function unescapeGitToken(token: string): string {
+  return token.replace(/[\\`]/g, '')
+}
+
+/** 剥离前缀 VAR=x 赋值与 env / sudo / exec / nice / timeout / command / nohup / xargs / time 包装器 */
 function stripWrapperPrefixes(tokens: string[]): string[] {
   let cur = tokens
   while (cur.length > 0) {
@@ -520,6 +663,18 @@ function stripWrapperPrefixes(tokens: string[]): string[] {
     }
     if (cmd === 'sudo') {
       cur = stripSudoArgs(cur.slice(1))
+      continue
+    }
+    if (cmd === 'exec') {
+      cur = stripExecArgs(cur.slice(1))
+      continue
+    }
+    if (cmd === 'nice') {
+      cur = stripNiceArgs(cur.slice(1))
+      continue
+    }
+    if (cmd === 'timeout') {
+      cur = stripTimeoutArgs(cur.slice(1))
       continue
     }
     if (WRAPPERS.has(cmd)) {
@@ -550,13 +705,28 @@ function classifyTokens(tokens: string[], ctx: ClassifyContext, depth: number, s
   return [{ kind: 'other' }]
 }
 
-/** 从 sh/bash/powershell/pwsh/cmd 包装命令中提取内嵌脚本文本 */
+/** POSIX shell 常见的单字母短选项(用于区分 `sh -cl "cmd"` 与紧贴脚本 `sh -c"cmd"`) */
+const SHELL_SHORT_OPTS: ReadonlySet<string> = new Set(['a', 'b', 'e', 'f', 'h', 'i', 'l', 'm', 'n', 'p', 's', 'u', 'v', 'x'])
+
+/** 从 sh/bash/powershell/pwsh/cmd/eval 包装命令中提取内嵌脚本文本 */
 function extractWrappedScript(cmd: string, tokens: string[]): string | null {
+  if (cmd === 'eval') {
+    const rest = tokens.slice(1)
+    if (rest[0] === '--') rest.shift()
+    return rest.length > 0 ? rest.join(' ') : null
+  }
   if (SHELLS.has(cmd)) {
     for (let i = 1; i < tokens.length; i++) {
       const a = tokens[i]
-      const isCFlag = a === '-c' || (a.startsWith('-') && !a.startsWith('--') && a.includes('c'))
-      if (isCFlag) return tokens[i + 1] ?? null
+      if (!a.startsWith('-') || a.startsWith('--')) continue
+      const cIdx = a.indexOf('c')
+      if (cIdx < 0) continue
+      const trailing = a.slice(cIdx + 1)
+      // 紧贴脚本(如 `sh -c"git push origin develop"`): c 后非纯短旗标簇或无后续 token 时直接作为脚本
+      const isTrailingShortOpts =
+        trailing.length > 0 && [...trailing].every((ch) => SHELL_SHORT_OPTS.has(ch)) && tokens[i + 1] != null
+      if (trailing.length > 0 && !isTrailingShortOpts) return trailing
+      return tokens[i + 1] ?? null
     }
     return null
   }
@@ -572,10 +742,15 @@ function extractWrappedScript(cmd: string, tokens: string[]): string | null {
   }
   if (cmd === 'cmd') {
     for (let i = 1; i < tokens.length; i++) {
-      const a = tokens[i].toLowerCase()
-      if (a === '/c' || a === '/k' || a === '-c') {
+      const a = tokens[i]
+      const low = a.toLowerCase()
+      if (low === '/c' || low === '/k' || low === '-c') {
         const rest = tokens.slice(i + 1)
         return rest.length > 0 ? rest.join(' ') : null
+      }
+      // 紧贴脚本(如 `cmd /c"git push origin develop"`): Windows cmd.exe 允许 /c 与命令间无空格
+      if ((low.startsWith('/c') || low.startsWith('/k')) && a.length > 2) {
+        return [a.slice(2), ...tokens.slice(i + 1)].join(' ')
       }
     }
     return null
@@ -583,12 +758,76 @@ function extractWrappedScript(cmd: string, tokens: string[]): string | null {
   return null
 }
 
-/** env 参数剥离: 旗标与 VAR=x 赋值;-u/--unset 消费下一个参数 */
+/** exec 参数剥离: -c / -l / -a <name> / -- */
+function stripExecArgs(args: string[]): string[] {
+  let i = 0
+  while (i < args.length) {
+    const a = args[i]
+    if (a === '--') return args.slice(i + 1)
+    if (a === '-a') {
+      i += args[i + 1] != null ? 2 : 1
+      continue
+    }
+    if (a.startsWith('-')) {
+      i++
+      continue
+    }
+    break
+  }
+  return args.slice(i)
+}
+
+/** nice 参数剥离: -n / --adjustment <val> 与 -<num> */
+function stripNiceArgs(args: string[]): string[] {
+  let i = 0
+  while (i < args.length) {
+    const a = args[i]
+    if (a === '--') return args.slice(i + 1)
+    if (a === '-n' || a === '--adjustment') {
+      i += args[i + 1] != null ? 2 : 1
+      continue
+    }
+    if (a.startsWith('-')) {
+      i++
+      continue
+    }
+    break
+  }
+  return args.slice(i)
+}
+
+/** timeout 参数剥离: -s/--signal / -k/--kill-after 及随后的单个时长参数(如 10 / 30s / 1m) */
+function stripTimeoutArgs(args: string[]): string[] {
+  const WITH_VALUE: ReadonlySet<string> = new Set(['-s', '--signal', '-k', '--kill-after'])
+  let i = 0
+  while (i < args.length) {
+    const a = args[i]
+    if (a === '--') {
+      i++
+      break
+    }
+    if (WITH_VALUE.has(a)) {
+      i += args[i + 1] != null ? 2 : 1
+      continue
+    }
+    if (a.startsWith('-')) {
+      i++
+      continue
+    }
+    break
+  }
+  // 消费 timeout 必需的单个时长参数(数字开头, 可带 s/m/h/d 后缀)
+  if (i < args.length && /^\d+(?:\.\d+)?[smhd]?$/i.test(args[i])) i++
+  return args.slice(i)
+}
+
+/** env 参数剥离: 旗标与 VAR=x 赋值; -u/--unset(含 -iu 等尾随 u 的短旗标簇)消费下一个参数 */
 function stripEnvArgs(args: string[]): string[] {
   let i = 0
   while (i < args.length) {
     const a = args[i]
-    if (a === '-u' || a === '--unset') {
+    if (a === '--') return args.slice(i + 1)
+    if (a === '-u' || a === '--unset' || (a.startsWith('-') && !a.startsWith('--') && a.endsWith('u'))) {
       i += args[i + 1] != null ? 2 : 1
       continue
     }
@@ -757,7 +996,8 @@ function classifyGit(args: string[], ctx: ClassifyContext, depth: number, scope:
   if (hasConfigEnvAlias(args)) return [{ kind: 'alias-smuggle' }]
   const { rest: stripped, aliases: localDefs } = stripGlobalOptions(args)
   const defs = localDefs.size === 0 ? scope.defs : new Map([...scope.defs, ...localDefs])
-  const [sub, ...rest] = stripped
+  const [rawSub, ...rest] = stripped
+  const sub = rawSub != null ? unescapeGitToken(rawSub) : undefined
   const literal = dispatchGit(sub, rest, ctx, depth, scope)
   if (sub == null || scope.chainBudget <= 0) return literal
 
@@ -795,7 +1035,7 @@ function classifyGit(args: string[], ctx: ClassifyContext, depth: number, scope:
 
 /** git 子命令的字面分派(不做别名展开) */
 function dispatchGit(sub: string | undefined, rest: string[], ctx: ClassifyContext, depth: number, scope: AliasScope): Classified[] {
-  if (sub === 'push') return parsePush(rest, ctx)
+  if (sub === 'push') return parsePush(rest)
   if (sub === 'pull') return parsePull(rest)
   if (sub === 'merge') return parseMerge(rest)
   if (sub === 'branch') return parseBranch(rest, ctx)
@@ -878,15 +1118,112 @@ function parseStash(args: string[]): Classified[] {
   return [{ kind: 'other' }]
 }
 
-/** restore 放弃本地修改 */
-function parseRestore(_args: string[]): Classified[] {
-  return [{ kind: 'other', cleanWorktree: true }]
+const RESTORE_VALUE_FLAGS: ReadonlySet<string> = new Set([
+  '-s', '--source', '--conflict', '--pathspec-from-file',
+])
+
+/** restore 放弃本地修改: 仅全量路径(. 或 :/)且非交互/分块(-p)时按 --staged/-S 与 --worktree/-W 判定清理范围 */
+function parseRestore(args: string[]): Classified[] {
+  let staged = false
+  let worktree = false
+  let partial = false
+  let afterDoubleDash = false
+  const pathspecs: string[] = []
+
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]
+    if (afterDoubleDash) {
+      pathspecs.push(a)
+      continue
+    }
+    if (a === '--') {
+      afterDoubleDash = true
+      continue
+    }
+    if (RESTORE_VALUE_FLAGS.has(a)) {
+      i++
+      continue
+    }
+    if (a === '--staged') {
+      staged = true
+      continue
+    }
+    if (a === '--worktree') {
+      worktree = true
+      continue
+    }
+    if (a === '--patch' || a === '--interactive') {
+      partial = true
+      continue
+    }
+    if (a.startsWith('--')) continue
+    if (a.startsWith('-') && a.length > 1) {
+      for (const ch of a.slice(1)) {
+        if (ch === 'S') staged = true
+        else if (ch === 'W') worktree = true
+        else if (ch === 'p') partial = true
+        else if (ch === 's') break
+      }
+      continue
+    }
+    pathspecs.push(a)
+  }
+
+  // 部分/交互恢复或仅指定单文件路径时不得将整个工作区标为干净(但 --staged 会撤销前序全量暂存标记)
+  const coversAll = pathspecs.some((p) => p === '.' || p === ':/')
+  if (partial || !coversAll) return staged && !worktree ? [{ kind: 'other', stagesAll: false }] : [{ kind: 'other' }]
+
+  // 缺省既无 --staged 也无 --worktree 时, git restore 默认仅恢复工作区(--worktree)
+  if (!staged && !worktree) worktree = true
+  if (staged && worktree) return [{ kind: 'other', cleanWorktree: true, cleanScope: 'all' }]
+  // 仅 --staged 会把暂存改动退回工作区(unstaged), 工作区依然脏且撤销前序 git add . 的全量暂存态, 不得置 cleanWorktree
+  if (staged) return [{ kind: 'other', stagesAll: false }]
+  return [{ kind: 'other', cleanWorktree: true, cleanScope: 'unstaged' }]
 }
 
-/** rebase 移动当前分支 ref; abort/continue/skip 等恢复类旗标不移动(放行, 避免把用户困在中途态) */
+const REBASE_VALUE_FLAGS: ReadonlySet<string> = new Set([
+  '--onto', '-s', '--strategy', '-X', '--strategy-option', '-x', '--exec', '-C', '--whitespace', '--empty',
+])
+
+/** rebase 移动分支 ref: abort/continue/skip 等恢复类旗标(非选项值)放行; 2 参形态(<upstream> <branch>)或 --root <branch> 提取显式目标分支 */
 function parseRebase(args: string[]): Classified[] {
   const RESUME: ReadonlySet<string> = new Set(['--abort', '--continue', '--skip', '--quit', '--edit-todo'])
-  if (args.some((a) => RESUME.has(a))) return [{ kind: 'other' }]
+  let hasRoot = false
+  let afterDoubleDash = false
+  const positionals: string[] = []
+
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]
+    if (afterDoubleDash) {
+      positionals.push(a)
+      continue
+    }
+    if (a === '--') {
+      afterDoubleDash = true
+      continue
+    }
+    if (REBASE_VALUE_FLAGS.has(a)) {
+      i++
+      continue
+    }
+    if (RESUME.has(a)) return [{ kind: 'other' }]
+    if (a === '--root') {
+      hasRoot = true
+      continue
+    }
+    if (a.startsWith('-')) continue
+    positionals.push(a)
+  }
+
+  // `git rebase <upstream> <branch>` 与 `git rebase --root <branch>` 会先切到 <branch> 再改写该分支 tip
+  const target = hasRoot ? positionals[0] : positionals[1]
+  if (target != null) {
+    const branch = stripRefPrefix(target)
+    return [
+      { kind: 'ref-move', branch },
+      { kind: 'checkout', branch },
+    ]
+  }
   return [{ kind: 'ref-move' }]
 }
 
@@ -1130,10 +1467,11 @@ function parseCheckout(args: string[]): Classified[] {
 
   if (createMode != null) {
     if (!createName) return [{ kind: 'checkout', branch: null }]
-    return createMode === 'force' ? forceRecreateOut(createName) : [{ kind: 'checkout', branch: createName }]
+    const cleanName = stripRefPrefix(createName)
+    return createMode === 'force' ? forceRecreateOut(cleanName) : [{ kind: 'checkout', branch: cleanName }]
   }
   if (seenDoubleDash || detach) return [{ kind: 'checkout', branch: null }]
-  if (positionals.length === 1 && positionals[0] !== '-') return [{ kind: 'checkout', branch: positionals[0] }]
+  if (positionals.length === 1 && positionals[0] !== '-') return [{ kind: 'checkout', branch: stripRefPrefix(positionals[0]) }]
   return [{ kind: 'checkout', branch: null }]
 }
 
@@ -1147,14 +1485,24 @@ function forceRecreateOut(name: string): Classified[] {
 
 const PUSH_VALUE_FLAGS: ReadonlySet<string> = new Set(['-o', '--push-option', '--repo', '--receive-pack', '--exec'])
 
-function parsePush(args: string[], ctx: ClassifyContext): Classified[] {
+function parsePush(args: string[]): Classified[] {
   let force = false
   let isDelete = false
   let all = false
   let hasTags = false
+  let hasRepoFlag = false
   const nonFlag: string[] = []
   for (let i = 0; i < args.length; i++) {
     const a = args[i]
+    if (a === '--repo') {
+      hasRepoFlag = true
+      i++
+      continue
+    }
+    if (a.startsWith('--repo=')) {
+      hasRepoFlag = true
+      continue
+    }
     if (PUSH_VALUE_FLAGS.has(a)) {
       i++
       continue
@@ -1167,16 +1515,27 @@ function parsePush(args: string[], ctx: ClassifyContext): Classified[] {
       all = true
     } else if (a === '--tags') {
       hasTags = true
-    } else if (a.startsWith('-')) {
-      // 其余 flag 忽略
+    } else if (a.startsWith('--')) {
+      // 其余长旗标忽略
+    } else if (a.startsWith('-') && a.length > 1) {
+      // 组合短旗标(-df / -fd / -uf 等): 逐字符识别; 遇 -o 停止(后续为紧贴选项值)
+      for (const ch of a.slice(1)) {
+        if (ch === 'f') force = true
+        else if (ch === 'd') isDelete = true
+        else if (ch === 'o') break
+      }
     } else {
       nonFlag.push(a)
     }
   }
   // --all/--mirror 推送全部本地分支(含受保护分支), 门禁一律拒绝
   if (all) return [{ kind: 'push', dst: null, force, delete: false, all: true }]
-  // 仅当未同时指定 refspec 时, --tags 才属纯 tag 推送; 带 refspec(如 --tags origin develop)照常走 refspec 门禁
-  if (hasTags && nonFlag.length <= 1) return [{ kind: 'other' }]
+  // 仅当未同时指定 refspec 时, --tags 才属纯 tag 推送; --repo 已提供远端时任意位置参数均为 refspec
+  if (hasTags && (hasRepoFlag ? nonFlag.length === 0 : nonFlag.length <= 1)) return [{ kind: 'other' }]
+  if (hasRepoFlag) {
+    if (nonFlag.length === 0) return [{ kind: 'push', dst: null, force, delete: isDelete }]
+    return mapRefspecs(nonFlag, { force, delete: isDelete })
+  }
   const [first, second] = nonFlag
   if (first == null) return [{ kind: 'push', dst: null, force, delete: false }]
   // 单个非 flag 参数有歧义(git 按名字消歧: 是 remote 则裸推当前分支, 否则作为 refspec):
@@ -1188,11 +1547,11 @@ function parsePush(args: string[], ctx: ClassifyContext): Classified[] {
     ]
   }
   // 首个非 flag 参数是 remote, 其余是 refspec; 无 refspec 时目标在执行时才确定, 延迟到门禁按(模拟)当前分支解析
-  return mapRefspecs(nonFlag.slice(1), { force, delete: isDelete }, ctx)
+  return mapRefspecs(nonFlag.slice(1), { force, delete: isDelete })
 }
 
 /** refspec → push 分类。含 * 视为批量推送(与 --all 同级); HEAD/空 dst 延迟为 null(门禁按模拟分支解析) */
-function mapRefspecs(refspecs: string[], base: { force: boolean; delete: boolean }, ctx?: ClassifyContext): Classified[] {
+function mapRefspecs(refspecs: string[], base: { force: boolean; delete: boolean }): Classified[] {
   return refspecs.map((raw) => {
     let refForce = base.force
     if (raw.startsWith('+')) {
@@ -1209,14 +1568,15 @@ function mapRefspecs(refspecs: string[], base: { force: boolean; delete: boolean
       const dst = deleteTarget ? raw.slice(colon + 1, raw.length - 1) || raw.slice(0, colon) : raw.slice(colon + 1)
       return { kind: 'push', dst: dst ? stripRefPrefix(dst) : null, force: refForce, delete: deleteTarget || base.delete }
     }
-    if (raw === 'HEAD') return { kind: 'push', dst: null, force: refForce, delete: base.delete }
+    if (unescapeGitToken(raw) === 'HEAD') return { kind: 'push', dst: null, force: refForce, delete: base.delete }
     return { kind: 'push', dst: stripRefPrefix(raw), force: refForce, delete: base.delete }
   })
 }
 
-/** 全限定 refspec(refs/heads/x)剥离前缀, 与角色分支名比对 */
+/** 全限定 refspec(refs/heads/x)剥离前缀并反转义 shell/PowerShell 字符转义, 与角色分支名比对 */
 function stripRefPrefix(branch: string): string {
-  return branch.startsWith('refs/heads/') ? branch.slice('refs/heads/'.length) : branch
+  const clean = unescapeGitToken(branch)
+  return clean.startsWith('refs/heads/') ? clean.slice('refs/heads/'.length) : clean
 }
 
 /** git pull = fetch+merge: 取最后一个非 flag 参数为远端分支名(source), 交给本地合入门禁; 无 refspec 时 source=null(同步上游语义) */
@@ -1299,11 +1659,33 @@ function parseSymbolicRef(args: string[]): Classified[] {
   return [{ kind: 'ref-update', branch: stripRefPrefix(nonFlag[0]), delete: isDelete }]
 }
 
+const MERGE_VALUE_FLAGS: ReadonlySet<string> = new Set([
+  '-m', '--message', '-s', '--strategy', '-X', '--strategy-option', '-F', '--file', '--cleanup', '--into-name',
+])
+
 function parseMerge(args: string[]): Classified[] {
-  if (args.some((a) => a === '--abort')) return [{ kind: 'other' }]
-  // -m/--message 消费下一个 token, 不能当作 source
-  const source = args.find((a, i) => !a.startsWith('-') && args[i - 1] !== '-m' && args[i - 1] !== '--message') ?? null
-  return [{ kind: 'local-merge', source }]
+  const sources: string[] = []
+  let afterDoubleDash = false
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]
+    if (afterDoubleDash) {
+      sources.push(stripRefPrefix(a))
+      continue
+    }
+    if (a === '--') {
+      afterDoubleDash = true
+      continue
+    }
+    // 选项值不作 --abort 或 source 判定(防 `git merge -m --abort feature/x` / `-s ort feature/x`)
+    if (MERGE_VALUE_FLAGS.has(a)) {
+      i++
+      continue
+    }
+    if (a === '--abort') return [{ kind: 'other' }]
+    if (a.startsWith('-')) continue
+    sources.push(stripRefPrefix(a))
+  }
+  return [{ kind: 'local-merge', source: sources[0] ?? null, ...(sources.length > 1 ? { sources } : {}) }]
 }
 
 /**
@@ -1338,17 +1720,26 @@ function parseBranch(args: string[], ctx: ClassifyContext): Classified[] {
         else if (ch === 'f') force = true
       }
     } else {
-      names.push(a)
+      names.push(stripRefPrefix(a))
     }
   }
-  // 改名: branch -m [<old>] <new>; 缺 old 时改的是当前分支(用上下文模拟值兜底)
+  // 改名: branch -m [<old>] <new>; 缺 old(1 参)时改的是执行时当前分支(标记 fromCurrentBranch 供门禁读取模拟后的 facts.currentBranch)
   if (move) {
-    const from = names.length >= 2 ? names[0] : ctx.currentBranch ?? null
-    const to = names.length >= 1 ? names[names.length - 1] : null
-    const out: Classified[] = []
-    if (from != null) out.push({ kind: 'ref-update', branch: from, delete: false })
-    if (to != null && to !== from) out.push({ kind: 'ref-update', branch: to, delete: false })
-    return out.length > 0 ? out : [{ kind: 'other' }]
+    if (names.length >= 2) {
+      const from = names[0]
+      const to = names[names.length - 1]
+      const out: Classified[] = [{ kind: 'ref-update', branch: from, delete: false }]
+      if (to !== from) out.push({ kind: 'ref-update', branch: to, delete: false })
+      return out
+    }
+    if (names.length === 1) {
+      const from = ctx.currentBranch ?? null
+      const to = names[0]
+      const out: Classified[] = [{ kind: 'ref-update', branch: from, delete: false, fromCurrentBranch: true }]
+      if (to !== from) out.push({ kind: 'ref-update', branch: to, delete: false })
+      return out
+    }
+    return [{ kind: 'other' }]
   }
   // 复制: branch -c/-C [<old>] <new>; 目标分支若受保护必须拦截
   if (copy) {
@@ -1368,17 +1759,17 @@ function parseBranch(args: string[], ctx: ClassifyContext): Classified[] {
 function classifyGh(args: string[]): Classified[] {
   const [sub, action, ...rest] = args
   if (sub !== 'pr') return [{ kind: 'other' }]
-  if (action === 'create') return parsePrCreate(rest, ['--base', '-B'], ['--head', '-H'])
-  if (action === 'merge') return parsePrMerge(rest)
+  if (action === 'create') return parsePrCreate(rest, ['--base', '-B'], ['--head', '-H'], GH_PR_CREATE_VALUE_FLAGS)
+  if (action === 'merge') return parsePrMerge(rest, GH_PR_MERGE_VALUE_FLAGS)
   return [{ kind: 'other' }]
 }
 
-/** GitLab: glab mr create --target-branch <b> / glab mr merge <id> */
+/** GitLab: glab mr create --target-branch/-b <b> --source-branch/-s <src> / glab mr merge <id> */
 function classifyGlab(args: string[]): Classified[] {
   const [sub, action, ...rest] = args
   if (sub !== 'mr') return [{ kind: 'other' }]
-  if (action === 'create') return parsePrCreate(rest, ['--target-branch'], ['--source-branch'])
-  if (action === 'merge') return parsePrMerge(rest)
+  if (action === 'create') return parsePrCreate(rest, ['--target-branch', '-b'], ['--source-branch', '-s'], GLAB_MR_CREATE_VALUE_FLAGS)
+  if (action === 'merge') return parsePrMerge(rest, GLAB_MR_MERGE_VALUE_FLAGS)
   return [{ kind: 'other' }]
 }
 
@@ -1399,13 +1790,32 @@ function extractFlagValue(args: string[], i: number, flags: string[]): { value: 
   return { value: a.slice(flag.length) || null, consumedNext: false }
 }
 
-function parsePrCreate(args: string[], targetFlags: string[], headFlags: string[]): Classified[] {
-  if (hasHelpFlag(args)) return [{ kind: 'other' }]
+/** gh pr create 取值旗标(对齐 `gh pr create --help`: -d/--draft / -e / -f / -w 为无参布尔旗标, 不可列为取值旗标) */
+const GH_PR_CREATE_VALUE_FLAGS: ReadonlySet<string> = new Set([
+  '-a', '--assignee', '--attach', '-B', '--base', '-b', '--body', '-F', '--body-file',
+  '-H', '--head', '-l', '--label', '-m', '--milestone', '-p', '--project',
+  '--recover', '-r', '--reviewer', '-T', '--template', '-t', '--title', '-R', '--repo',
+])
+
+/** glab mr create 取值旗标(-d/--description / -b/--target-branch / -s/--source-branch 均消费下一参数) */
+const GLAB_MR_CREATE_VALUE_FLAGS: ReadonlySet<string> = new Set([
+  '-a', '--assignee', '-b', '--target-branch', '-d', '--description', '-l', '--label',
+  '-m', '--milestone', '-r', '--reviewer', '-R', '--repo', '-s', '--source-branch',
+  '-t', '--title', '--target-project', '--related-issue',
+])
+
+function parsePrCreate(
+  args: string[],
+  targetFlags: string[],
+  headFlags: string[],
+  valueFlags: ReadonlySet<string>,
+): Classified[] {
+  if (hasHelpFlag(args, valueFlags)) return [{ kind: 'other' }]
   const out: PrCreateClassified = { kind: 'pr-create', target: null }
   for (let i = 0; i < args.length; i++) {
     const targetHit = extractFlagValue(args, i, targetFlags)
     if (targetHit) {
-      out.target = targetHit.value
+      out.target = targetHit.value != null ? stripRefPrefix(targetHit.value) : null
       if (targetHit.consumedNext) i++
       continue
     }
@@ -1414,26 +1824,36 @@ function parsePrCreate(args: string[], targetFlags: string[], headFlags: string[
       if (headHit.value != null) {
         // GitHub 支持 owner:branch 形态, 剥离 owner: 前缀再作分支角色比对
         const colon = headHit.value.indexOf(':')
-        out.head = (colon >= 0 ? headHit.value.slice(colon + 1) : headHit.value) || null
+        const rawHead = colon >= 0 ? headHit.value.slice(colon + 1) : headHit.value
+        out.head = rawHead ? stripRefPrefix(rawHead) : null
       } else {
         out.head = null
       }
       if (headHit.consumedNext) i++
+      continue
     }
+    // 跳过其他取值旗标的值(防 `--title -B` / `--body --base` 误触目标/源解析)
+    if (valueFlags.has(args[i])) i++
   }
   return [out]
 }
 
-const PR_MERGE_VALUE_FLAGS: ReadonlySet<string> = new Set([
+/** gh pr merge 取值旗标(注意: gh 的 -m/--merge 与 -s/--squash 为无参布尔旗标, 不可列为取值旗标) */
+const GH_PR_MERGE_VALUE_FLAGS: ReadonlySet<string> = new Set([
   '-t', '--subject', '-b', '--body', '-F', '--body-file', '-R', '--repo', '--match-head-commit',
 ])
 
-function parsePrMerge(args: string[]): Classified[] {
-  if (hasHelpFlag(args)) return [{ kind: 'other' }]
+/** glab mr merge 取值旗标(glab 的 -m/--message / --squash-message / --sha 消费下一参数; -s/--squash 为布尔旗标) */
+const GLAB_MR_MERGE_VALUE_FLAGS: ReadonlySet<string> = new Set([
+  '-m', '--message', '--squash-message', '--sha', '-R', '--repo',
+])
+
+function parsePrMerge(args: string[], valueFlags: ReadonlySet<string>): Classified[] {
+  if (hasHelpFlag(args, valueFlags)) return [{ kind: 'other' }]
   let target: string | null = null
   for (let i = 0; i < args.length; i++) {
     const a = args[i]
-    if (PR_MERGE_VALUE_FLAGS.has(a)) {
+    if (valueFlags.has(a)) {
       i++
       continue
     }
@@ -1446,8 +1866,17 @@ function parsePrMerge(args: string[]): Classified[] {
   return [out]
 }
 
-function hasHelpFlag(args: string[]): boolean {
-  return args.some((a) => a === '-h' || a === '--help' || a === '--version')
+function hasHelpFlag(args: string[], valueFlags: ReadonlySet<string>): boolean {
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]
+    if (a === '--') break
+    if (valueFlags.has(a)) {
+      i++
+      continue
+    }
+    if (a === '-h' || a === '--help' || a === '--version') return true
+  }
+  return false
 }
 
 function guardSub(args: string[]): GuardCliClassified['sub'] {

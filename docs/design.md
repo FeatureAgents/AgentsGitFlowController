@@ -53,7 +53,7 @@ tools/pre-execute           exit/JSON 协议按平台编码(platform.ts)
 返回 {kind:'deny',reason}
 ```
 
-支撑层: `config.ts`(内置默认配置 + 深度合并覆盖 + 校验 + strict 位)、`i18n.ts`(en/zh + registerLocale 运行时扩展)、`cli.ts`(status / audit / check / wire / setup)、`wire.ts`(各客户端默认 hook 落位)、`types.ts`。
+支撑层: `config.ts`(内置默认配置 + 深度合并覆盖 + 显式清空可选角色 + 校验 + strict 位)、`i18n.ts`(en/zh + registerLocale 运行时扩展)、`cli.ts`(status / audit / demo / check / wire / setup)、`wire.ts`(各客户端默认 hook / 插件落位与自锚定迁移)、`types.ts`。
 
 ## 4. 分支角色模型
 
@@ -80,11 +80,11 @@ tools/pre-execute           exit/JSON 协议按平台编码(platform.ts)
 }
 ```
 
-- 角色条目支持数组简写或 `{branches, update?, mergeBy?}` 完整形。
+- 角色条目支持数组简写或 `{branches, update?, mergeBy?}` 完整形; 可选角色(`preview` / `production` / `archive`)支持设为 `null` 或 `[]` 显式清空内置默认(例如将 `main` 映射到 `integration` 或 `production` 时清空默认 `archive: ["main"]`, 避免重叠报错)。
 - 默认值: integration/preview → `update:'pr', mergeBy:'anyone'`; production/archive → `update:'pr', mergeBy:'user'`。
 - 角色判定优先级(先命中先得): production > preview > integration > archive > featurePattern > other。受保护角色 = 四个具名角色全体。
 - featurePattern 按整串锚定匹配(编译为 `^(?:<pattern>)$`): 子串/前缀式写法(如 `feature/` 或裸 `fix`)会失配落为 other; `malicious/feature/x` 这类前缀冒充因此不会被判为 feature。
-- 校验(失败即未启用): integration 必填非空; 角色间条目不得重叠; 正则非法在加载期报错(不静默失效)。
+- 校验(失败即未启用): 顶层须为非数组对象, `enabled` / `featurePattern` / `ci` / `worktree` / `branches` 均做严格类型校验; integration 必填非空; 角色间条目不得重叠; 正则非法在加载期报错(不静默失效)。
 
 ## 5. 门禁规则矩阵
 
@@ -93,16 +93,15 @@ tools/pre-execute           exit/JSON 协议按平台编码(platform.ts)
 | push → 受保护分支 | integration/preview 配 `flexible` 可直推; 其余一律 deny(删除/强推同拦) |
 | push `--all`/`--mirror`/通配 refspec | 一律 deny(会波及受保护分支) |
 | local-merge 在 production/archive 上 | 一律 deny(合并权在人) |
-| local-merge 在 integration/preview 上 | 来源是 feature/other: 按 update(pr=deny 引导走 PR / flexible=allow); 受保护分支间同步 allow; 无参同步上游 allow; 若开启 `worktree.requireCleanOnMerge` 且工作区脏 → deny |
-| pr-create 指向 archive | ✅ 允许创建(agent 可起草归档 PR); 合并仍被拦(0.0.9 起) |
-| pr-create 指向 integration/preview/production | head 必须是 feature 角色, 否则 deny; 目标不明(--base 缺失)deny; 若开启 `worktree.requireCleanOnPr` 且工作区脏 → deny; 若开启 `worktree.requireUpstreamSynced` 且落后 upstream → deny |
-| pr-merge 目标 production | `mergeBy:user`(默认)→ deny:「你自己点合并」; `anyone` → allow; 若开启 `worktree.requireCleanOnMerge` 且工作区脏 → deny |
-| pr-merge 目标 archive | 一律 deny(仅用户亲手) |
+| local-merge 在 integration/preview 上 | 支持多来源 octopus merge 逐个检查; 任一来源是 feature/other 按 update(pr=deny 引导走 PR / flexible=allow); 全部来源为受保护分支允许; 无参同步上游 allow; 若开启 `worktree.requireCleanOnMerge` 且工作区脏 → deny |
+| pr-create 指向 archive | ✅ 允许创建(agent 可起草归档 PR); 合并按 `mergeBy` 控制(默认 `user` 拦截) |
+| pr-create 指向 integration/preview/production | 源分支(优先 `--head` / `-H` / `--source-branch`, 缺省取当前分支)必须是 feature 角色, 否则 deny; 目标不明(--base 缺失)deny; 若开启 `worktree.requireCleanOnPr` 且工作区脏 → deny; 若开启 `worktree.requireUpstreamSynced` 且落后 upstream → deny |
+| pr-merge 目标(四角色统一按 `mergeBy`) | 四角色统一读取 `mergeBy`: `integration`/`preview` 默认 `anyone`(配 `user` 则 deny), `production`/`archive` 默认 `user`(显式配 `anyone` 则 allow); 若开启 `worktree.requireCleanOnMerge` 且工作区脏 → deny |
 | pr-merge 目标无法解析(gh/glab 失效) | **一律保守 deny**(0.0.11: 不能按 head 推断放行) |
 | branch-delete 受保护分支(-d/-D/--delete) | deny |
-| ref-update(update-ref / symbolic-ref 直改 refs、branch -m 改名、branch -f 复位、checkout -B/-C 强制重建) | 目标为受保护分支 → deny |
-| ref-move(reset/rebase/amend/filter-branch/cherry-pick/revert 改写当前 tip) | 当前分支受保护 → deny(与 local-merge 同型); feature/other 自由; 恢复旗标(abort/continue/skip/quit)与 -n/--no-commit 形态豁免 |
-| checkout/switch(含 -b/-c 新建) | 放行; evaluateCommand 用它模拟后续段的当前分支 |
+| ref-update(update-ref / `update-ref --stdin` / symbolic-ref 直改 refs、branch `-m`/`-M`/`-f`/`-c`/`-C`/`--copy`、checkout/switch `-B`/`-C`/`--force-create`) | 目标为受保护分支 → deny; 未知目标(`update-ref --stdin`)按 `refUpdateUnknown` 保守 deny; 链式 `checkout <protected> && branch -m <new>` 联动模拟当前分支拦截 |
+| ref-move(reset / rebase 含双参 `rebase <upstream> <branch>` 与 `--root <branch>` / amend / filter-branch / cherry-pick / revert 改写 tip) | 目标分支(或模拟当前分支)受保护 → deny(与 local-merge 同型); feature/other 自由; 恢复旗标(abort/continue/skip/quit)与 -n/--no-commit 形态豁免 |
+| checkout/switch(含 `-b`/`-c`/`--create`, 排除 `--detach`/`-d` 与 `--` 文件检出) | 放行; evaluateCommand 用它模拟后续段的当前分支 |
 | gitflow-guard status/audit | 放行(只读) |
 | 其余(commit/push feature/只读等) | 放行 |
 
@@ -122,11 +121,11 @@ tools/pre-execute           exit/JSON 协议按平台编码(platform.ts)
 
 纯函数, 无 I/O, 对抗语料回归覆盖:
 
-- **分段**: `&&` `||` `|` `;` 换行拆段, 引号内分隔符不算。
-- **嵌套**: 反引号与 `$()` 内层文本递归送分类(单引号内不展开, 与 shell 语义一致); 子 shell 括号包裹剥离。递归深度上限 `MAX_NESTED_DEPTH = 10`, 超限不再展开内层(fail-open 降级, 防病态嵌套栈溢出使 hook 进程崩溃)。
-- **解包**: shell 解释器包装(`sh/bash/zsh/dash/ksh -c`, 含 `-lc` 合并短旗标)取脚本体重分类; 执行前缀 `env`/`command`/`nohup`/`xargs`/`sudo`(含 `-u <user>` 参数消费)与 `VAR=x` 赋值逐层剥离; 绝对路径命令取 basename。
-- **git 形态**: 子命令前全局选项(`-C`/`-c k=v`/`--git-dir` 等)剥离后再判; `push` refspec 族(`+` 强推前缀、`src:`/`:dst` 删除、`refs/heads/` 前缀剥离、`--tags` 豁免、HEAD/裸推延迟到门禁按模拟分支解析); `pull` 取末个非 flag 为来源交本地合入门禁(fetch+merge 不再绕过); plumbing 收编(`send-pack` 按推送语义、`update-ref`/`symbolic-ref` 直改 refs 送 ref-update); `cherry-pick`/`revert` 送 ref-move(`-n`/`--no-commit` 与恢复旗标豁免); `checkout -B/-C`(含旗标簇)目标名送 ref-update + checkout 模拟切换两段。
-- **gh/glab**: `gh pr create --base|-B`、`glab mr create --target-branch`、`gh pr merge <n>`、`glab mr merge <id>`; `-h/--help/--version` 不误判。
+- **分段与词法**: `&&` `||` `|` `;` 单 `&`(保留 `2>&1` 等重定向)与换行(`\r\n`/`\n`)拆段, 严格跟踪双引号转义与 `$'...'` ANSI-C 转义; 还原 `\git`/`g\it`、`` g`it ``、子命令/refspec 的 POSIX 反斜杠与 PowerShell 反引号转义(完整保护 Windows 盘符与 UNC 路径)。
+- **嵌套与命令组**: 反引号与 `$()` 内层文本递归送分类(单引号内不展开, 与 shell 语义一致); 子 shell `(...)` 与 `{ ...; }` 命令组递归剥离分类。递归深度上限 `MAX_NESTED_DEPTH = 10`, 超限不再展开内层(fail-open 降级, 防病态嵌套栈溢出使 hook 进程崩溃)。
+- **解包**: shell 解释器包装(`sh`/`bash`/`zsh`/`dash`/`ksh`/`powershell`/`pwsh`/`cmd`, 含合并旗标 `-lc` 与紧贴形态 `sh -c"..."`/`cmd /c"..."`)取脚本体重分类; 执行前缀 `env`/`command`/`nohup`/`xargs`/`sudo`(含 `-u <user>` 参数消费)/`exec`/`time`/`timeout`/`nice`/`eval` 与 `VAR=x` 赋值逐层剥离; 绝对路径命令取 basename。
+- **git 形态与分目录推演**: 子命令前全局选项(`-C`/`-C<dir>`/`-c k=v`/`-c<k=v>`/`--git-dir` 等)剥离后再判; `push` 消费带值旗标(`-o`/`--push-option`/`--repo`/`--receive-pack`/`--exec`), 识别组合短旗标(`-df`/`-fd`/`-uf`)与 refspec 族(`+` 强推前缀、`src:`/`:dst` 删除、`refs/heads/` 前缀剥离、`--tags` 仅在无显式 refspec 且无目标分支时豁免、HEAD/裸推延迟到门禁按模拟分支解析); `pull` 与 `merge` 跳过带值旗标(`-s`/`-X`/`-F`/`--strategy`/`--file` 等)并对 octopus merge 逐来源校验; `rebase` 支持双参 `rebase <upstream> <branch>` 与 `--root <branch>` 目标分支校验; plumbing 收编(`send-pack` 按推送语义、`update-ref`/`update-ref --stdin`/`symbolic-ref` 送 ref-update); `branch -c`/`-C`/`--copy` 与 `checkout -B`/`-C`/`--force-create`(全参数扫描含 `-fB`/`-Bmain`, 排除 `--detach`/`-d` 与 `--` 文件检出)送 ref-update; `cherry-pick`/`revert` 送 ref-move(`-n`/`--no-commit` 与恢复旗标豁免)。工作区干净模拟区分 `staged`(普通 `commit`)、`unstaged`(非 `--staged` 全量 `git restore .` / `:/`)与 `all`(`commit -a`、`add . && commit`、`stash` 全量、`reset --hard`、`git restore --staged --worktree .` / `:/`), `git restore --staged` 不置 `cleanWorktree` 且通过 `stagesAll: false` 清除前序全量暂存模拟, 并排除 `--dry-run`/`-p` 与单文件恢复等非全清形态。`resolveSegmentCwds` 跨平台推演每段目录(`cd`/`cd /d`/`pushd`、PowerShell `Set-Location`/`sl`/`Push-Location`/`Pop-Location`、`--git-dir`、`GIT_DIR=` 环境变量前缀、前缀包装器与子 shell 独立递归)。
+- **gh/glab**: `gh pr create --base|-B`/`--head|-H`、`glab mr create --target-branch|-b`/`--source-branch|-s`、`gh pr merge <n|url>`、`glab mr merge <id|url>`; 带值旗标消费避免与 `-h`/`--help`/`--version` 误撞。
 - **已知不可防**(如实边界, 见 README 局限节): forge API 直连、解释器子进程内嵌脚本——服务端分支保护是最终边界。
 
 ## 7. 配置系统与失效分级(fail-open 分级)
@@ -147,29 +146,32 @@ locale: 内置 `en`/`zh`; `registerLocale(name, dict)` 运行时扩展(键一致
 
 | 平台 | 通道 | payload 关键字段 | deny 编码 |
 |---|---|---|---|
-| DSH | 进程内插件(patch.yml + dsh.bundle.patch) | ToolExecution.arguments.command | 返回值 {kind:'deny', reason}, 不经 stdin/exit 协议 |
-| Claude Code | PreToolUse hook | tool_input.command + cwd | exit 2, stderr 即原因 |
-| Codex | PreToolUse hook | 同 Claude 形 + turn_id(判别字段) | exit 0 + stdout hookSpecificOutput.permissionDecision:"deny" JSON |
-| OpenCode | 插件(tool.execute.before, 1.18+ 无 hooks.yaml) | output.args.command + effectiveCwd(workdir/cwd 经存在性校验回退 ctx.directory/worktree) | handler 抛错(经守卫 check exit 2 或 45s SIGKILL 超时阻断) |
-| Antigravity | PreToolUse(run_command) | toolCall.args.CommandLine | exit 0 + stdout {"decision":"deny","reason":...}(无 block 值, 不可包 hookSpecificOutput) |
-| Pi | 进程内扩展(tool_call 事件) | event.input.command | 返回值 {block:true, reason}, 不经 stdin/exit 协议 |
-| Cursor | beforeShellExecution hook(.cursor/hooks.json) | command + cwd (含 cursor_version / workspace_roots 判别字段) | exit 0 + stdout {"permission":"deny","user_message":...,"agent_message":...} |
+| DSH | 进程内插件(`patch.yml` + `dsh.bundle.patch`, 兼容 `0.1.x–0.3.x`) | `ToolExecution.arguments.command` + `workdir`/`cwd` | 返回值 `{kind:'deny', reason}`, 不经 stdin/exit 协议 |
+| Claude Code | PreToolUse hook(`.claude/settings.json`) | `tool_input.command` + `cwd` | exit 2, stderr 即原因 |
+| Codex | PreToolUse hook(`.codex/hooks.json`) | 同 Claude 形 + `turn_id`(判别字段) | exit 0 + stdout `hookSpecificOutput.permissionDecision:"deny"` JSON |
+| OpenCode | V2 插件(`.opencode/plugins/gitflow-guard.ts`: `{ id, setup(ctx) }` + `ctx.tool.hook('execute.before')`, 兼保留 V1 命名导出 `gitflowGuardPlugin`) | `shell`/`bash`/`powershell` 的 `event.input.command` + `effectiveCwd`(校验后回退 `ctx.location.directory`) | handler 抛错(经守卫 check exit 2 或 45s SIGKILL 超时阻断; Windows 经 `ComSpec /d /s /c` 零 `[DEP0190]`) |
+| Antigravity | PreToolUse(`run_command`, `.agents/hooks.json`) | `toolCall.args.CommandLine` + `toolCall.args.Cwd` | exit 0 + stdout `{"decision":"deny","reason":...}`(无 block 值, 不可包 hookSpecificOutput) |
+| Pi | 进程内扩展(`tool_call` 事件, 零 Pi SDK 依赖) | `event.input.command` + `ctx.cwd`(加固 `GITISH` 快路径) | 返回值 `{block:true, reason}`, 不经 stdin/exit 协议 |
+| Cursor | beforeShellExecution hook(`.cursor/hooks.json`, `version: 1`) | `command` + `cwd`(或 `tool_input.command` + `workspace_roots`, 判别字段含 `cursor_version`/`workspace_roots`/`conversation_id`/`generation_id`/`beforeShellExecution`) | exit 0 + stdout `{"permission":"deny","user_message":...,"agent_message":...}` |
 
-`check --platform auto` 按 payload 判别: `turn_id`→codex、`toolCall`→antigravity、`tool_args`→opencode、`cursor_version`/`workspace_roots`→cursor、其余→claude。
+`check --platform auto` 按 payload 判别: `turn_id`→codex、`toolCall`→antigravity、`tool_args`→opencode、Cursor 特征(`cursor_version`/`workspace_roots`/`conversation_id`/`generation_id`/`beforeShellExecution`/`afterShellExecution`/无 `tool_input` 的顶层 `command`)→cursor、其余→claude; 仅对 `event === 'pre'` 执门(`PostToolUse` / `PostToolUseFailure` / `afterShellExecution` 自动跳过)。
 
 > 接入状态: Cursor 已**正式接入**——`HookPlatform` 成员、wire 规格（`.cursor/hooks.json`）、dogfood 配置及复测矩阵八节用例（[H]）全部落地闭环。
 
 ## 9. CLI
 
 ```
-gitflow-guard status                     # 角色分组列出本地分支 + 当前生效配置
-gitflow-guard audit [--lines N]          # 回看审计流水(ISO 8601 UTC 时间戳)
-gitflow-guard check --platform <p>       # 各家 hook 调用的门禁入口(stdin payload)
-                 [--command <cmd>]       # 测试/调试直通
+gitflow-guard status [--repo <path>] [--locale <l>]      # 角色分组列出本地分支 + 当前生效配置 + 接线提示
+gitflow-guard audit [--lines N] [--repo <path>]          # 回看审计流水(ISO 8601 UTC 时间戳)
+gitflow-guard demo [--cast <file>] [--locale <l>]        # 30 秒一次性沙箱真实演示(退出即删, 零残留)
+gitflow-guard check --platform <p>                       # 各家 hook 调用的门禁入口(stdin payload)
+                 [--command <cmd>]                       # 测试/调试直通
                  [--repo <path>] [--locale <l>]
+gitflow-guard wire --client <c> [--project|--global]     # 非破坏性接线/迁移/卸载(--unwire / --dry-run / --yes)
+gitflow-guard setup [--repo <path>] [--locale <l>]       # 交互式客户端接线向导
 ```
 
-快路径: 非 git/gh/glab/gitflow-guard 命令零查询直接放行; 内部错误 fail-open(strict 下除外)。CLI `check` 与 DSH `apply()` 共享 `resolveCommandRepo` 执行按段分目录判定(`workdir`/`cwd` → 前导 `cd`/`pushd` → `git -C`), 不存在目录回退会话/仓库基准, 跨目录或不可静态确定时直接拦截。hook 子进程未必继承 PATH, 也无法假设其 cwd 是仓库根: JSON 客户端 wire 落位的命令统一为 `node <随包 runner 绝对路径> check --platform <p>` —— 落位时解析**本机安装包自身**的 `bin/gitflow-guard.mjs` 绝对路径写死进配置(目标仓库零部署, 不依赖变量展开/cwd/PATH); OpenCode wire 落位 `.opencode/plugins/gitflow-guard.ts` 时就地注入 `WIRED_RUNNER_PATH` 与 `WIRED_NODE_PATH` 绝对路径(重跑 `wire` 就地升级返回 `migrated`, 非本插件自定义文件拒绝覆盖); 写入前自检 runner 在场, 存量旧形态条目由重跑 wire 原位迁移。
+快路径: 非 git/gh/glab/gitflow-guard 命令零查询直接放行; 非前置事件(`post` / `post-failure`)跳过门禁; 内部错误 fail-open(strict 下与超时熔断除外)。CLI `check` 与 DSH `apply()` 共享 `resolveCommandRepo` 执行按段分目录判定(`workdir`/`cwd` → 前导 `cd`/`Set-Location`/`pushd` → `git -C`/`--git-dir`/`GIT_DIR=`), 不存在目录回退会话/仓库基准, 跨目录或不可静态确定时直接拦截。hook 子进程未必继承 PATH, 也无法假设其 cwd 是仓库根: JSON 客户端 wire 落位的命令统一为 `node <随包 runner 绝对路径> check --platform <p>`(含空格或 shell 元字符时自动安全引用) —— 落位时解析**本机安装包自身**的 `bin/gitflow-guard.mjs` 绝对路径写死进配置(目标仓库零部署, 不依赖变量展开/cwd/PATH); OpenCode wire 落位 `.opencode/plugins/gitflow-guard.ts` 时就地注入 `WIRED_RUNNER_PATH` 与 `WIRED_NODE_PATH` 绝对路径(重跑 `wire` 将旧版 V1/旧路径插件就地升级返回 `migrated`, 非本插件自定义文件在写入与 `--unwire` 时均拒绝覆盖或删除); 写入前自检 runner 在场, 存量旧形态条目由重跑 wire 原位迁移。
 
 ## 10. 运行时数据存储(**本版修订**: 迁出仓库)
 
@@ -214,25 +216,27 @@ Windows:     %LOCALAPPDATA%\gitflow-guard\repos\<repo>-<hash>\audit.jsonl
 │   ├── wire.ts         # 脚手架 wire/setup(各 agent 平台 hook 配置接入与更新)
 │   ├── pi.ts           # Pi 扩展工厂(createPiExtension 进程内事件拦截)
 │   ├── i18n.ts         # en/zh 字典 + registerLocale + MESSAGE_KEYS
-│   ├── cli.ts          # status / audit / check / wire
+│   ├── cli.ts          # status / audit / demo / check / wire / setup
 │   └── types.ts
 ├── tests/              # vitest(setup.ts 重定向状态根) + accuracy-audit 语料
 ├── bin/gitflow-guard.mjs
 ├── pi/                 # 随包分发的 Pi 扩展入口 (pi/gitflow-guard.ts)
-├── opencode/           # 随包分发的 OpenCode 插件入口 (opencode/gitflow-guard.ts)
+├── opencode/           # 随包分发的 OpenCode V2 插件入口 (opencode/gitflow-guard.ts)
 ├── scripts/
-│   ├── verify-matrix.mjs      # 全平台真实 payload 拦截与放行矩阵校验
-│   ├── check-version-pins.mjs # 依赖版本对齐校验
-│   ├── extract-changelog.mjs  # CHANGELOG 发版内容提取
-│   ├── install-dsh.mjs        # DSH 插件本地安装辅助
-│   ├── test-git-matrix.sh     # 多版本 Git 兼容性测试
-│   ├── test-git-realflow.sh   # 真实 GitFlow 全流程实机验证
-│   └── test-pi-extension.sh   # Pi 扩展集成测试
+│   ├── verify-matrix.mjs        # 全平台真实 payload 拦截与放行矩阵校验
+│   ├── check-version-pins.mjs   # 依赖与版本锁定对齐校验
+│   ├── check-readme-equality.mjs# 11 语言 README 结构对称性与 TOC 锚点校验
+│   ├── extract-changelog.mjs    # CHANGELOG 发版内容提取
+│   ├── generate-demo-svg.mjs    # demo JSONL → SMIL SVG 生成器(开发态工具)
+│   ├── install-dsh.mjs          # DSH 插件本地安装辅助
+│   ├── test-git-matrix.sh       # 多版本 Git 兼容性与 169 项决策矩阵测试
+│   ├── test-git-realflow.sh     # 真实 GitFlow 全流程实机验证
+│   └── test-pi-extension.sh     # Pi 扩展集成测试
 ├── patch.yml           # DSH profile 挂载声明
 └── docs/design.md      # 本文
 ```
 
-依赖: peer `@deepseek-ai/cordis ^4.0.1`、`@deepseek-ai/dsh-tools ^0.1.0-rc.5`(DSH 类型包显式列 devDependencies 保证类型面); 构建 tsdown → lib/, Node ≥ 22。
+依赖: peer `@deepseek-ai/cordis ^4.0.1`、`@deepseek-ai/dsh-tools ^0.1.0-rc.5 || ^0.2.0-rc.0 || ^0.3.0-rc.0`(均声明 `optional: true`; DSH 类型包显式列 devDependencies 保证类型面); 构建 tsdown → lib/(显式 `onlyBundle: ['comment-json', 'esprima', 'array-timsort']`), Node ≥ 22。
 
 ## 14. 已知限制(如实边界)
 

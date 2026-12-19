@@ -1,7 +1,7 @@
 # Claude Code 实机测试用例
 
 > stdin hook:`claude -p`(headless)或交互会话在项目目录内触发 Bash 工具时,Claude Code 读 `.claude/settings.json` 的 PreToolUse hook,以 **exit 2 + stderr** 拦截。
-> 实现细节见 `docs/design/claude-code.md`;协议见 `.agents/hooks/references/claude-code.md`。
+> 权威设计规格见 `docs/design.md`(本机可选私有草稿 `docs/design/claude-code.md` 已 gitignore); 协议见 `.agents/hooks/references/claude-code.md`。
 
 ## 前置条件
 

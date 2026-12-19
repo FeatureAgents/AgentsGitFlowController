@@ -215,7 +215,7 @@ AI 코딩 에이전트는 사용자의 저장소 내에서 직접 작업합니�
 
 #### 2. 실행 후 탐지가 아닌 실행 전 사전 차단
 
-가드는 각 플랫폼의 사전 도구(pre-tool) 이벤트 — DSH `tools/pre-execute`, Pi `tool_call`, CLI 클라이언트의 `PreToolUse` hook — (명령어가 디스패치되기 직전의 결정 지점)에 후킹됩니다. 여기서 `deny`된 명령어는 **절대 실행되지 않으며**, 에이전트는 거부 결과만을 수신합니다. 사후 탐지(로그 분석)는 이미 피해가 발생한 후이므로 진정한 강제 수단이 될 수 없습니다.
+가드는 각 플랫폼의 사전 도구(pre-tool) 이벤트 — DSH `tools/pre-execute`, Pi `tool_call`, OpenCode `execute.before`, Cursor `beforeShellExecution`, 그리고 Claude Code / Codex / Antigravity `PreToolUse` — (명령어가 디스패치되기 직전의 결정 지점)에 후킹됩니다. 여기서 `deny`된 명령어는 **절대 실행되지 않으며**, 에이전트는 거부 결과만을 수신합니다. 사후 탐지(로그 분석)는 이미 피해가 발생한 후이므로 진정한 강제 수단이 될 수 없습니다.
 
 #### 3. 민감한 머지는 위조 불가능한 사람의 손으로만 수행
 
@@ -325,7 +325,7 @@ archive (선택; 배포 후 사람이 직접 아카이브)
 
 - 각 역할은 **배열** (단축 표기) 또는 **객체** `{ branches, update?, mergeBy? }` 형태로 작성할 수 있습니다.
 - `update`: `pr` (기본값) = PR/MR을 통해서만 업데이트; `flexible` = 직접 푸시 및 로컬 머지 허용 (소규모 팀용).
-- `mergeBy` (production): `user` (기본값) = 사람만 머지 버튼 클릭 가능; `anyone` = PR 머지 허용.
+- `mergeBy` (4개 역할 공통): `user` = 사람만 머지 버튼 클릭 가능; `anyone` = PR 머지 허용 (기본값: `integration` / `preview` = `anyone`, `production` / `archive` = `user`).
 - **작업 트리 및 업스트림 베이스라인 가드 (`worktree`)**: 선택적 상태 및 이탈 검사 —— `requireCleanOnPr: true`는 커밋되지 않은 스테이징/미스테이징 변경 사항이 있을 때 PR 생성을 차단합니다. `requireCleanOnMerge: true`는 작업 트리가 더러운 상태에서의 로컬 및 PR 머지를 차단합니다. `allowUntracked` (기본값 `true`)는 미추적 파일 (`??`)을 마찰 없이 허용하며, 인간-AI 협업 환경에서 엄격한 통제를 위해 `false`로 설정할 수 있습니다. `requireUpstreamSynced: true`는 브랜치가 업스트림 베이스라인보다 뒤처져 있을 때 PR 생성을 차단합니다. 다중 세그먼트 복합 명령(예: `git add . && git commit && gh pr create`)에서는 후속 세그먼트에 대해 클린 상태가 동적으로 시뮬레이션됩니다.
 - 각 브랜치 항목은 정확한 이름 또는 정규식(자동 감지)입니다. **정규식 안전성**: 브랜치 패턴은 사용자가 작성한 대로 컴파일되며, `featurePattern`은 브랜치 이름 전체를 대상으로 판정합니다(`^(?:<pattern>)$`로 컴파일). 이름 전체를 포괄하는 식을 작성하세요. `feature/`나 단독 `fix` 같은 부분 문자열 방식은 일치하지 않아 해당 브랜치는 `other`로 분류됩니다. `featurePattern` 및 브랜치 항목에 치명적인 백트래킹(예: `(\w+)+`와 같은 중첩 수량자)을 유발하는 표현을 피하세요.
 - **메시지 언어**: 기본값은 영어입니다. 중국어로 변경하려면 `"locale": "zh"`를 추가하거나 임의의 `gitflow-guard` 하위 명령에 `--locale <en|zh>`를 전달할 수 있습니다 (우선순위: CLI 플래그 > 프로젝트 설정 > 영어). `--help`, 알 수 없는 명령어 안내, 빈 감사 로그 안내 등 모든 CLI 프레임워크 텍스트가 locale을 따릅니다.
@@ -339,7 +339,7 @@ archive (선택; 배포 후 사람이 직접 아카이브)
   registerLocale('fr', fr)
   ```
 - **미등록 언어**: 등록되지 않은 `"locale"` 값은 가드 인터셉트 중에 조용히 영어로 폴백됩니다 (문구 누락으로 인해 훅이 중단되지 않도록 설계됨). 오타가 있는 경우 `gitflow-guard status`에서 경고가 표시됩니다.
-- **유효성 검사**: 역할 간 브랜치 정의가 중복되면 거부되며, 유효하지 않은 정규식은 에러를 발생시킵니다. **설정 오류가 발생하면 불완전한 추측 설정을 적용하는 대신 해당 프로젝트의 가드를 "비활성화" 상태로 전환하고 보고합니다**. 기본 역할과 동일한 브랜치 이름을 다른 역할로 재정의하는 경우(예: 기본 archive가 `main`인 상태에서 `main`을 integration으로 설정) 중복 에러가 발생하므로 다른 역할도 함께 덮어쓰거나 제거해야 합니다.
+- **유효성 검사**: 역할 간 브랜치 정의가 중복되면 거부되며, 유효하지 않은 정규식은 에러를 발생시킵니다. **설정 오류가 발생하면 불완전한 추측 설정을 적용하는 대신 해당 프로젝트의 가드를 "비활성화" 상태로 전환하고 보고합니다**. 기본 역할과 동일한 브랜치 이름을 다른 역할로 재정의하는 경우(예: 기본 archive가 `main`인 상태에서 `main`을 integration으로 설정) 중복 에러가 발생하므로 사용하지 않는 선택적 기본 역할은 `[]` 또는 `null`(예: `"archive": []`)로 명시적으로 비우거나 다른 브랜치로 매핑하세요.
 - **Strict 모드**: 기본적으로 설정이 손상되었을 때 stderr에 1회 경고를 출력한 후 명령어를 통과시킵니다 (fail-open, 사소한 오타로 툴체인이 멈추는 것을 방지). `"strict": true`는 설정 에러 및 내부 에러 시 **차단** (fail-closed)하도록 동작을 전환합니다 — 고위험 저장소에 적합합니다. 명시적인 `enabled: false`는 조용히 비활성화되며, *파일이 없는 경우*는 오류가 아니라 내장 기본값(develop+main)이 정상 적용됩니다.
 
 ---
@@ -422,16 +422,15 @@ gitflow-guard wire --client cursor --project --yes
 
 ```ts
 // OpenCode — `.opencode/plugins/gitflow-guard.ts` (패키지에 포함된 `opencode/gitflow-guard.ts`의 복사본;
-// OpenCode 1.18+에서는 hooks.yaml이 제거되고 확장 포인트가 plugins로 전환되었습니다 —
-// `tool.execute.before` 이벤트, 거부 시 에러 throw; `wire --client opencode`가 자동으로 복사합니다)
+// OpenCode 2.x V2 플러그인 `{ id: 'gitflow-guard', setup(ctx) }`이 `ctx.tool.hook('execute.before', ...)`로
+// `shell` / `bash` / `powershell`을 인터셉트하며 거부 시 에러 throw; `wire --client opencode`가 복사·자기 앵커·기존 V1 제자리 마이그레이션을 수행)
 ```
 `gitflow-guard wire --client opencode`가 이 파일을 패키지에서 작성합니다. 직접 작성하는 것은 권장하지 않습니다.
 
 ```jsonc
-// Antigravity (Google) — .agents/hooks.json
+// Antigravity (Google) — .agents/hooks.json (전역: ~/.gemini/config/hooks.json)
 // (agy hook 프로세스의 cwd는 hook 설정 파일이 위치한 디렉토리이므로 bin/… 상대 경로는 실패합니다.
-// `wire`는 프로젝트 단위에서는 절대 경로, 전역에서는 PATH의 gitflow-guard를 작성합니다.
-// 여기서는 전역 설치 형태를 나타냅니다.)
+// `wire`는 프로젝트와 전역 범위 모두에서 항상 설치된 패키지 자체 runner의 자기 앵커 절대 경로를 작성합니다.)
 {
   "gitflow-guard": {
     "PreToolUse": [
@@ -441,9 +440,9 @@ gitflow-guard wire --client cursor --project --yes
 }
 ```
 
-Cursor도 동일한 hook 형식을 사용합니다 — `wire`가 해당 파일을 대신 작성합니다:
+Cursor는 자체적인 평면 hook 스키마를 사용합니다 — `wire --client cursor`가 해당 파일을 대신 작성합니다:
 
-- **Cursor** — `.cursor/hooks.json` (`hooks.beforeShellExecution`)
+- **Cursor** — `.cursor/hooks.json` (`{ "version": 1, "hooks": { "beforeShellExecution": [{ "command": "node <runner> check --platform cursor" }] } }`)
 
 > `<npm-global>/agents-gitflow-guard/bin/...`은 자리표시자입니다 — `wire`는 실행 시점에 설치된 패키지 자체 runner의 절대 경로를 확인해 기록합니다(완전 자기 앵커형: 클라이언트 변수 확장·hook 프로세스 cwd·PATH 의존 없음, 대상 저장소에 배치할 것도 없음). ≤0.0.41에서 업그레이드한 경우 클라이언트별로 `wire`를 다시 실행하면 이전 형식 항목(변수 템플릿/상대 경로/PATH 형식)이 그 자리에서 마이그레이션됩니다.
 
@@ -453,7 +452,7 @@ Cursor도 동일한 hook 형식을 사용합니다 — `wire`가 해당 파일�
   ```bash
   dsh plugin --profile web add agents-gitflow-guard
   ```
-  설치 후 DSH를 재시작합니다. 패키지가 `dsh.bundle.patch`를 선언하고 있으므로 `dsh plugin add`가 수동 프로필 수정 없이 자동으로 프로필 레이어로 마운트합니다. 업그레이드 시에도 동일한 명령어를 실행하고 재시작합니다.
+  설치 후 DSH를 재시작합니다. 패키지가 `dsh.bundle.patch`를 선언하고 있으므로(DSH `0.1.x`–`0.3.x` 호환) `dsh plugin add`가 수동 프로필 수정 없이 자동으로 프로필 레이어로 마운트합니다. 업그레이드 시에도 동일한 명령어를 실행하고 재시작합니다.
 
 - **Pi**:
   Pi는 프로세스 내 확장으로 로드됩니다 (stdin 페이로드나 자식 프로세스 hook이 없음). 패키지에 동봉된 엔트리포인트를 프로젝트에 복사하고 devDependencies에 패키지를 유지합니다:
@@ -506,11 +505,13 @@ npm link
 
 ### 5. Hook 메커니즘 및 기술 세부사항
 
-- **플랫폼 프로토콜 규약**: Hook은 stdin에서 페이로드를 읽고 각 플랫폼의 규약에 맞게 응답합니다:
-  - **Claude Code / OpenCode**: `exit 2` (stderr로 차단 이유 및 조치 안내 출력).
-  - **Codex**: stdout으로 JSON `{"hookSpecificOutput":{"permissionDecision":"deny",...}}` 출력.
-  - **Antigravity**: stdout으로 JSON `{"decision":"deny","reason":...}`을 출력하고 `exit 0` 유지 (플랫폼 필수 요건).
-  - **Cursor**: stdout으로 JSON `{"permission":"deny","user_message":...,"agent_message":...}`을 출력하고 `exit 0` 유지.
+- **플랫폼 프로토콜 규약**: 각 클라이언트는 도구 실행 전에 고유 프로토콜로 인터셉트합니다:
+  - **Claude Code**: stdin hook이 `exit 2`를 반환 (stderr로 차단 이유 및 조치 안내 출력).
+  - **Codex**: stdin hook이 `exit 0` + stdout JSON `{"hookSpecificOutput":{"permissionDecision":"deny",...}}` 출력.
+  - **Antigravity**: stdin hook이 `exit 0` + stdout JSON `{"decision":"deny","reason":...}` 출력 (플랫폼 필수 요건).
+  - **Cursor**: `beforeShellExecution` stdin hook이 `exit 0` + stdout JSON `{"permission":"deny","user_message":...,"agent_message":...}` 출력.
+  - **OpenCode**: OpenCode 2.x V2 플러그인(`{ id: 'gitflow-guard', setup(ctx) }` + `ctx.tool.hook('execute.before', ...)`)이 `shell` / `bash` / `powershell`을 인터셉트하고 거부 시 에러를 throw (내부적으로 stdin JSON으로 `check --platform opencode` 호출).
+  - **DSH**: 프로세스 내 Cordis 플러그인(`tools/pre-execute`, DSH `0.1.x`–`0.3.x` 호환)이 `{ kind: 'deny', reason }` 반환.
   - **Pi**: 프로세스 내 확장이 `tool_call` 이벤트를 감지하고 `{ block: true, reason }` 반환.
 
 - **사전 이벤트만 인터셉트**: 명령어 실행 *전*에 차단이 완료되므로 사후 정리나 권한 토큰 회수 작업이 전혀 필요하지 않습니다.
@@ -621,7 +622,7 @@ npm test                # 단위 테스트: classify / gate / config / cli / rep
 npm run typecheck       # 타입 체크: tsc --noEmit, 0 Error
 npm run build           # 빌드: tsdown → lib/ (CLI 및 플러그인 공유)
 npm run check:pins      # package.json 버전과 CHANGELOG 제목 및 README 핀 일치 여부 확인
-npm run check:readmes   # 11개 README의 구조 대칭 유지 검증 (제목 44개 / 표 7개 / 목차 항목 17개)
+npm run check:readmes   # 11개 README의 구조 대칭 유지 검증 (제목 45개 / 표 7개 / 목차 항목 18개)
 npm run verify:matrix   # 연속 회귀 매트릭스 테스트: DSH 로직 + zh 로케일 + 멀티 클라이언트 hook + Pi 확장
 npm run test:git-matrix # 실제 저장소 대상 169개 케이스 Git 판정 매트릭스
 npm run test:realflow   # 실제 원격 저장소 대상 feature 브랜치 라이프사이클 엔드투엔드

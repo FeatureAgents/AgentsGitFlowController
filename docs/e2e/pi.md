@@ -1,7 +1,7 @@
 # Pi 实机测试用例
 
 > 进程内扩展:`.pi/settings.json` → `extensions/gitflow-guard.ts`(jiti 加载)→ 监听官方 `tool_call` 事件,拒绝以返回值 `{block:true, reason}` 表达。
-> 实现细节见 `docs/design/pi.md`;协议见 `.agents/hooks/references/pi.md`。
+> 权威设计规格见 `docs/design.md`(本机可选私有草稿 `docs/design/pi.md` 已 gitignore); 协议见 `.agents/hooks/references/pi.md`。
 > 测试脚本见本仓库 `scripts/test-git-matrix.sh` / `scripts/test-git-realflow.sh` / `scripts/test-pi-extension.sh`,本文件用例与之一一对应。
 
 ## 前置条件
