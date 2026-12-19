@@ -1,7 +1,7 @@
 # DSH 实机测试用例
 
 > 进程内插件:`dsh plugin add` → `patch.yml` 挂载 → `apply()` 监听 `tools/pre-execute`,deny 以返回值 `{kind:'deny', reason}` 表达。
-> 实现细节见 `docs/design/dsh.md`;协议见 `.agents/hooks/references/dsh.md`。
+> 权威设计规格见 `docs/design.md`(本机可选私有草稿 `docs/design/dsh.md` 已 gitignore); 协议见 `.agents/hooks/references/dsh.md`。
 
 ## 前置条件
 

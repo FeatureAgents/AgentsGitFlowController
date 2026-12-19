@@ -272,11 +272,11 @@ console.log('[F] OpenCode hook (--platform opencode 协议层 + wire 插件装�
     check('拦截: stderr 英文 blocked/Protected/Next', /blocked:/.test(deny.stderr) && /Protected branch/.test(deny.stderr) && /Next:/.test(deny.stderr), deny.stderr)
     const ok = runCheck('opencode', JSON.stringify({ session_id: 's1', event: 'tool.before.bash', tool_name: 'bash', tool_args: { command: 'ls -la' }, cwd: repo }), repo)
     check('放行: exit 0 且无输出(快路径)', ok.code === 0 && ok.stdout === '', `code=${ok.code}`)
-    // wire 装配: OpenCode 1.18+ 无 hooks.yaml, 落位为 plugins 目录的插件文件(含自锚定路径注入)
+    // wire 装配: OpenCode 2.x 落位为 plugins 目录的 V2 插件文件(含自锚定路径注入)
     execFileSync('node', [BIN, 'wire', '--client', 'opencode', '--project', '--yes', '--repo', repo], { encoding: 'utf8' })
     const pluginPath = join(repo, '.opencode', 'plugins', 'gitflow-guard.ts')
     const plugin = readFileSync(pluginPath, 'utf8')
-    check('wire 落位: 插件文件含 tool.execute.before 订阅', /tool\.execute\.before/.test(plugin) && /input\.tool !== 'bash'/.test(plugin), 'plugin content')
+    check('wire 落位: 插件文件含 V2 id 与 execute.before 订阅', plugin.includes("id: 'gitflow-guard'") && plugin.includes("'execute.before'") && plugin.includes("'shell'"), 'plugin content')
     check('wire 落位: 插件走 check --platform opencode', plugin.includes('check --platform opencode'))
     check('wire 落位: 插件拒绝语义 = 抛错阻断(exit 2)', /code === 2/.test(plugin) && /throw new Error/.test(plugin), 'plugin content')
     check(
@@ -307,15 +307,28 @@ console.log('[F] OpenCode hook (--platform opencode 协议层 + wire 插件装�
       }
     }
 
+    const mountV2 = async (pluginDef, directory) => {
+      let registered
+      await pluginDef.setup({
+        location: { directory },
+        tool: {
+          hook: (ev, fn) => {
+            if (ev === 'execute.before') registered = fn
+          },
+        },
+      })
+      return registered
+    }
+
     const mod = await import(pathToFileURL(pluginPath).href)
-    const wiredPlugin = await mod.default({ directory: repo })
-    const handler = wiredPlugin['tool.execute.before']
-    await expectThrows('实弹(WIRED_RUNNER_PATH): 直推 develop 抛错拦截', () => handler({ tool: 'bash' }, { args: { command: 'git push origin develop' } }), /Protected branch/)
-    await expectAllows('实弹(WIRED_RUNNER_PATH): 推 feature/x 放行', () => handler({ tool: 'bash' }, { args: { command: 'git push origin feature/x' } }))
-    await expectAllows('实弹(WIRED_RUNNER_PATH): 非命令工具 read 放行', () => handler({ tool: 'read' }, { args: { command: 'git push origin develop' } }))
-    await expectThrows('实弹(WIRED_RUNNER_PATH): 不存在 workdir 回退 baseCwd 拦截', () => handler({ tool: 'bash' }, { args: { command: 'git push origin develop', workdir: join(repo, 'does-not-exist') } }), /Protected branch/)
-    await expectThrows('实弹(WIRED_RUNNER_PATH): 相对缺失 cwd 回退 baseCwd 拦截', () => handler({ tool: 'bash' }, { args: { command: 'git push origin develop', cwd: 'missing-subdir' } }), /Protected branch/)
-    await expectThrows('实弹(WIRED_RUNNER_PATH): 普通文件 workdir 回退 baseCwd 拦截', () => handler({ tool: 'bash' }, { args: { command: 'git push origin develop', workdir: join(repo, 'gitflow-guard.config.json') } }), /Protected branch/)
+    check('实弹(V2): 默认导出为 { id: "gitflow-guard", setup } 对象', mod.default?.id === 'gitflow-guard' && typeof mod.default?.setup === 'function', String(typeof mod.default))
+    const handler = await mountV2(mod.default, repo)
+    await expectThrows('实弹(WIRED_RUNNER_PATH): shell 直推 develop 抛错拦截', () => handler({ tool: 'shell', input: { command: 'git push origin develop' } }), /Protected branch/)
+    await expectAllows('实弹(WIRED_RUNNER_PATH): shell 推 feature/x 放行', () => handler({ tool: 'shell', input: { command: 'git push origin feature/x' } }))
+    await expectAllows('实弹(WIRED_RUNNER_PATH): 非命令工具 read 放行', () => handler({ tool: 'read', input: { command: 'git push origin develop' } }))
+    await expectThrows('实弹(WIRED_RUNNER_PATH): 不存在 workdir 回退 baseCwd 拦截', () => handler({ tool: 'shell', input: { command: 'git push origin develop', workdir: join(repo, 'does-not-exist') } }), /Protected branch/)
+    await expectThrows('实弹(WIRED_RUNNER_PATH): 相对缺失 cwd 回退 baseCwd 拦截', () => handler({ tool: 'shell', input: { command: 'git push origin develop', cwd: 'missing-subdir' } }), /Protected branch/)
+    await expectThrows('实弹(WIRED_RUNNER_PATH): 普通文件 workdir 回退 baseCwd 拦截', () => handler({ tool: 'shell', input: { command: 'git push origin develop', workdir: join(repo, 'gitflow-guard.config.json') } }), /Protected branch/)
 
     // 外部 linked worktree 跨目录实弹判定
     const mainRaw = join(wtBase, 'main')
@@ -333,10 +346,10 @@ console.log('[F] OpenCode hook (--platform opencode 协议层 + wire 插件装�
     const wtPluginPath = join(mainRepo, '.opencode', 'plugins', 'gitflow-guard.ts')
     check('worktree 仓 applyWire 落位 added', (await applyWire('opencode', wtPluginPath, false, false)) === 'added')
     const wtMod = await import(pathToFileURL(wtPluginPath).href)
-    const fromMain = await wtMod.default({ directory: mainRepo })
-    await expectAllows('实弹 worktree: main→wt merge develop 放行', () => fromMain['tool.execute.before']({ tool: 'bash' }, { args: { command: 'git merge develop', workdir: wt } }))
-    const fromWt = await wtMod.default({ directory: wt })
-    await expectThrows('实弹 worktree: wt→../main merge feature/wt 拦截 archive', () => fromWt['tool.execute.before']({ tool: 'bash' }, { args: { command: 'git merge feature/wt', workdir: '../main' } }), /archive/i)
+    const fromMain = await mountV2(wtMod.default, mainRepo)
+    await expectAllows('实弹 worktree: main→wt merge develop 放行', () => fromMain({ tool: 'shell', input: { command: 'git merge develop', workdir: wt } }))
+    const fromWt = await mountV2(wtMod.default, wt)
+    await expectThrows('实弹 worktree: wt→../main merge feature/wt 拦截 archive', () => fromWt({ tool: 'shell', input: { command: 'git merge feature/wt', workdir: '../main' } }), /archive/i)
   } finally {
     if (savedBin === undefined) delete process.env.GITFLOW_GUARD_BIN
     else process.env.GITFLOW_GUARD_BIN = savedBin
@@ -375,6 +388,13 @@ console.log('[G] Pi extension (tool_call block contract, real CLI)')
     check('放行: 非 git 命令(快路径)', fast === undefined, JSON.stringify(fast))
     const skip = await handler({ toolName: 'read', input: { command: 'git push origin develop' } }, ctx)
     check('放行: 非 bash/powershell 工具', skip === undefined, JSON.stringify(skip))
+    // 单值 .mjs bin 实弹(模拟 GITFLOW_GUARD_BIN 指向 .mjs, 走 isScriptFile → process.execPath)
+    let mjsHandler
+    createPiExtension({ bin: BIN })({ on: (_event, h) => (mjsHandler = h) })
+    const mjsDeny = await mjsHandler(evt('git push origin develop'), ctx)
+    check('单值 .mjs bin: 实弹拦截 Protected branch', mjsDeny?.block === true && /Protected branch/.test(mjsDeny.reason ?? ''), JSON.stringify(mjsDeny))
+    const mjsAllow = await mjsHandler(evt('git push origin feature/y'), ctx)
+    check('单值 .mjs bin: 实弹放行 feature 分支', mjsAllow === undefined, JSON.stringify(mjsAllow))
   } finally {
     if (savedBin !== undefined) process.env.GITFLOW_GUARD_BIN = savedBin
     rmSync(repo, { recursive: true, force: true })

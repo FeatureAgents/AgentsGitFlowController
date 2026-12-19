@@ -72,8 +72,10 @@ export interface PushClassified {
 
 export interface LocalMergeClassified {
   kind: 'local-merge'
-  /** 被合并的分支名 */
+  /** 被合并的分支名(首个来源, 兼容旧消费者) */
   source: string | null
+  /** 多分支章鱼合并时的全部来源分支 */
+  sources?: string[]
 }
 
 export interface PrCreateClassified {
@@ -114,23 +116,27 @@ export interface RefUpdateClassified {
   /** 目标分支(剥离 refs/heads/ 前缀后, 供角色比对) */
   branch: string | null
   delete: boolean
+  /** 目标来自执行时的当前分支(如 1 参 `git branch -m <new>`), 门禁优先按模拟后的 facts.currentBranch 判定 */
+  fromCurrentBranch?: boolean
 }
 
-/** 本地改写当前分支 tip 的命令(reset / rebase / commit --amend / filter-branch): 门禁按(模拟)当前分支角色判定 */
+/** 本地改写当前分支 tip 的命令(reset / rebase / commit --amend / filter-branch): 门禁按目标分支或(模拟)当前分支角色判定 */
 export interface RefMoveClassified {
   kind: 'ref-move'
+  /** 显式目标分支(如 2 参 `git rebase <upstream> <branch>`); 未指定时按 facts.currentBranch 判定 */
+  branch?: string | null
   /** 是否重置/清理工作区 (如 reset --hard / commit --amend) */
   cleanWorktree?: boolean
-  /** 清理范围: all = 暂存区与未暂存(默认); staged = 仅暂存区(无 -a 的 commit) */
-  cleanScope?: 'all' | 'staged'
+  /** 清理范围: all = 暂存区与未暂存(默认); staged = 仅暂存区(无 -a 的 commit); unstaged = 仅未暂存(如 git restore .) */
+  cleanScope?: 'all' | 'staged' | 'unstaged'
 }
 
 export interface OtherClassified {
   kind: 'other'
   /** 是否清理或提交工作区 (如 commit / stash / restore) */
   cleanWorktree?: boolean
-  /** 清理范围: all = 暂存区与未暂存(默认); staged = 仅暂存区(无 -a 的 commit) */
-  cleanScope?: 'all' | 'staged'
+  /** 清理范围: all = 暂存区与未暂存(默认); staged = 仅暂存区(无 -a 的 commit); unstaged = 仅未暂存(如 git restore .) */
+  cleanScope?: 'all' | 'staged' | 'unstaged'
   /** 是否全量暂存(如 git add . / -A / -u), 供后续 commit 合并推演 */
   stagesAll?: boolean
 }

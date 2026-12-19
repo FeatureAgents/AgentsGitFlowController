@@ -216,7 +216,7 @@ Nothing about branch names or rules is hard-coded. `integration` ships as a buil
 
 #### 2. Blocking happens before execution, not after
 
-The guard hooks each platform's pre-tool event — DSH `tools/pre-execute`, Pi `tool_call`, and the CLI clients' `PreToolUse` hook — the decision point that runs *before* the command is dispatched. A `deny` there means the command **never runs**; the agent only ever sees the rejection. Post-hoc detection (scanning logs after the fact) can't work as enforcement — the damage would already be done.
+The guard hooks each platform's pre-tool event — DSH `tools/pre-execute`, Pi `tool_call`, OpenCode `execute.before`, Cursor `beforeShellExecution`, and Claude Code / Codex / Antigravity `PreToolUse` — the decision point that runs *before* the command is dispatched. A `deny` there means the command **never runs**; the agent only ever sees the rejection. Post-hoc detection (scanning logs after the fact) can't work as enforcement — the damage would already be done.
 
 #### 3. The sensitive merges are unforgeably human
 
@@ -326,7 +326,7 @@ archive (optional; you archive after release)
 
 - Roles accept either an **array** (shorthand) or an **object** `{ branches, update?, mergeBy? }`.
 - `update`: `pr` (default) = updates only via PR/MR; `flexible` = allow direct/local merges (small teams).
-- `mergeBy` (production): `user` (default) = only you click merge; `anyone` = allow PR merge through.
+- `mergeBy` (all four roles): `user` = only you click merge; `anyone` = allow PR merge through (defaults: `integration` / `preview` = `anyone`; `production` / `archive` = `user`).
 - **Working tree & upstream baseline guard (`worktree`)**: optional state and divergence checks — `requireCleanOnPr: true` blocks PR creation if there are uncommitted staged/unstaged changes; `requireCleanOnMerge: true` blocks local and PR merges on dirty working trees; `allowUntracked` (default `true`) allows untracked files (`??`) without friction, or set `false` for strict human-agent collaboration; `requireUpstreamSynced: true` blocks PR creation when the branch is behind the upstream baseline (`behind > 0`). Multi-segment compound commands (e.g. `git add . && git commit && gh pr create`) dynamically simulate a clean state for subsequent segments.
 - Each branch entry is an exact name or a regex (auto-detected). **Regex safety**: branch patterns are authored by you and compiled as-is; a pattern is matched against the whole branch name (compiled as `^(?:<pattern>)$`), so write expressions that cover the entire name — substring-style patterns like `feature/` or a bare `fix` won't match, and those branches fall through to `other`. Avoid catastrophic-backtracking constructs (e.g. nested quantifiers like `(\w+)+`) in `featurePattern` and branch entries.
 - **Language**: messages are English by default; add `"locale": "zh"` for Chinese, or pass `--locale <en|zh>` to any `gitflow-guard` subcommand (priority: CLI flag > project config > English). All user-facing text follows the locale — including CLI framework messages such as `--help`, unknown-command notices, and the empty-audit line.
@@ -340,7 +340,7 @@ archive (optional; you archive after release)
   registerLocale('fr', fr)
   ```
 - **Unknown locales**: an unregistered `"locale"` value falls back to English during interception (by design — hooks never stall on wording), so a typo is easy to miss; the one-line warning shows up in `gitflow-guard status`.
-- **Validation**: overlapping role entries are rejected; invalid regex is rejected. **Any config error reverses the project to "not enabled"** (reported) rather than applying a half-guessed setup; watch out that a role you override with the same branch name as a default role (e.g. mapping `main` to integration while the default archive is still `main`) is an overlap error — cover or drop the other role too.
+- **Validation**: overlapping role entries are rejected; invalid regex is rejected. **Any config error reverses the project to "not enabled"** (reported) rather than applying a half-guessed setup; watch out that a role you override with the same branch name as a default role (e.g. mapping `main` to integration while the default archive is still `main`) is an overlap error — explicitly clear the unused optional role with `[]` or `null` (e.g. `"archive": []`) or map it elsewhere.
 - **Strict mode**: by default a broken config warns on stderr once and lets the command pass (fail-open, so a typo can't wedge your tooling). `"strict": true` flips config errors and internal errors to **block** (fail-closed) — for high-risk repos. An explicit `enabled: false` stays silent; a *missing* file is not an error anymore — the built-in defaults (develop+main) are in effect.
 
 ---
@@ -423,16 +423,16 @@ gitflow-guard wire --client cursor --project --yes
 
 ```ts
 // OpenCode — `.opencode/plugins/gitflow-guard.ts` (a copy of the bundled `opencode/gitflow-guard.ts`;
-// OpenCode 1.18+ removed hooks.yaml — the extension point is now the plugins directory, event
-// `tool.execute.before`, where throwing = deny; `wire --client opencode` copies this file for you)
+// OpenCode 2.x V2 plugin `{ id: 'gitflow-guard', setup(ctx) }` using `ctx.tool.hook('execute.before', ...)`
+// on `shell` / `bash` / `powershell`, where throwing = deny; `wire --client opencode` copies, self-anchors,
+// and migrates legacy V1 installs in place)
 ```
 `gitflow-guard wire --client opencode` writes this file from the package; hand-writing it is not recommended.
 
 ```jsonc
-// Antigravity (Google) — .agents/hooks.json
+// Antigravity (Google) — .agents/hooks.json (global: ~/.gemini/config/hooks.json)
 // (the agy hook process runs with cwd = the hook config file's directory, so a relative bin/… cannot resolve;
-// `wire` writes an absolute path at project scope and the PATH-installed gitflow-guard at global scope.
-// The global-install form is shown here.)
+// `wire` always writes the installed package's self-anchored absolute runner path for both project and global scopes.)
 {
   "gitflow-guard": {
     "PreToolUse": [
@@ -442,9 +442,9 @@ gitflow-guard wire --client cursor --project --yes
 }
 ```
 
-Cursor uses the same hook shape — `wire` writes its file for you:
+Cursor uses its own flat hook schema — `wire --client cursor` writes it for you:
 
-- **Cursor** — `.cursor/hooks.json` (`hooks.beforeShellExecution`)
+- **Cursor** — `.cursor/hooks.json` (`{ "version": 1, "hooks": { "beforeShellExecution": [{ "command": "node <runner> check --platform cursor" }] } }`)
 
 > `<npm-global>/agents-gitflow-guard/bin/...` is a placeholder — `wire` resolves the real absolute path of the installed package's own runner at wire time (fully self-anchored: no client variable expansion, no hook-cwd assumption, no PATH dependency, nothing deployed into the target repo). Upgrading from ≤ 0.0.41? Re-run `wire` once per client — legacy entries (variable-template / relative / PATH forms) are migrated in place.
 
@@ -454,7 +454,7 @@ Cursor uses the same hook shape — `wire` writes its file for you:
   ```bash
   dsh plugin --profile web add agents-gitflow-guard
   ```
-  Then restart DSH. The package declares `dsh.bundle.patch`, so `dsh plugin add` automatically mounts it as a profile layer without manual profile editing. Upgrades follow the same command and restart.
+  Then restart DSH. The package declares `dsh.bundle.patch` (compatible with DSH `0.1.x`–`0.3.x`), so `dsh plugin add` automatically mounts it as a profile layer without manual profile editing. Upgrades follow the same command and restart.
 
 - **Pi**:
   Pi loads extensions in-process (no stdin payload, no subprocess hook). Install the shipped entry point into the project and keep the package in devDependencies:
@@ -507,12 +507,14 @@ npm link
 
 ### 5. Hook Mechanism & Technical Notes
 
-- **Platform protocol**: The hook reads the payload on stdin and answers with that platform's protocol:
-  - **Claude Code / OpenCode**: `exit 2` (stderr contains the reason and actionable next steps).
-  - **Codex**: stdout JSON `{"hookSpecificOutput":{"permissionDecision":"deny",...}}`.
-  - **Antigravity**: stdout JSON `{"decision":"deny","reason":...}` with `exit 0` (Antigravity requires exit 0).
-  - **Cursor**: stdout JSON `{"permission":"deny","user_message":...,"agent_message":...}` with `exit 0`.
-  - **Pi**: In-process extension listening to `tool_call` event and denying via `{ block: true, reason }`.
+- **Platform protocol**: Each client intercepts pre-tool execution with its native protocol:
+  - **Claude Code**: stdin hook returning `exit 2` (stderr contains the reason and actionable next steps).
+  - **Codex**: stdin hook returning stdout JSON `{"hookSpecificOutput":{"permissionDecision":"deny",...}}` with `exit 0`.
+  - **Antigravity**: stdin hook returning stdout JSON `{"decision":"deny","reason":...}` with `exit 0` (Antigravity requires exit 0).
+  - **Cursor**: `beforeShellExecution` stdin hook returning stdout JSON `{"permission":"deny","user_message":...,"agent_message":...}` with `exit 0`.
+  - **OpenCode**: OpenCode 2.x V2 plugin (`{ id: 'gitflow-guard', setup(ctx) }` + `ctx.tool.hook('execute.before', ...)`) intercepting `shell` / `bash` / `powershell` and throwing on deny (internally invoking `check --platform opencode` via stdin JSON).
+  - **DSH**: In-process Cordis plugin (`tools/pre-execute`, compatible with DSH `0.1.x`–`0.3.x`) denying via `{ kind: 'deny', reason }`.
+  - **Pi**: In-process extension listening to `tool_call` and denying via `{ block: true, reason }`.
 
 - **Pre-tool execution**: Only the pre-tool event is intercepted; the guard blocks *before* commands execute, so no post-tool hooks or permit-cleanup steps are needed.
 - **Binary PATH resolution**: Global installation (`npm i -g`) provides the `gitflow-guard` binary. `wire` anchors every hook to the absolute path of the installed package's own runner, so the hook keeps working even when the agent runner does not inherit your interactive `PATH`.

@@ -2,10 +2,9 @@ import { describe, expect, it } from 'vitest'
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { decide, roleOfBranch } from '../src/gate'
+import { decide } from '../src/gate'
 import { evaluateCommand } from '../src/index'
-import { getWorktreeStatus, getUpstreamDivergence } from '../src/repo'
-import { mergeConfig, DEFAULT_CONFIG } from '../src/config'
+import { getWorktreeStatus, getUpstreamDivergence, ghPrChecks, RunnerTimeoutError } from '../src/repo'
 import { makeT } from '../src/i18n'
 import type { GateFacts, GuardConfig, PrTargetResolution } from '../src/types'
 import type { RunResult, Runner } from '../src/repo'
@@ -438,6 +437,83 @@ describe('worktree-guard: 3. 复合命令序列模拟 (Compound Pipeline Simulat
       expect(allowedStagedCommit.outcome).toBe('allow')
     } finally {
       rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('3.8 git restore 作用域校验: --staged 单文件/全量不绕过未暂存脏改动; restore . 仅清 unstaged; -SW . 全清', async () => {
+    const dir = tempRepoWithConfig({ requireCleanOnPr: true })
+    try {
+      const unstagedRunner = fakeRunner({ 'status --porcelain': { stdout: ' M unstaged.ts\n' } })
+      const stagedRunner = fakeRunner({ 'status --porcelain': { stdout: 'M  staged.ts\n' } })
+      const bothRunner = fakeRunner({ 'status --porcelain': { stdout: 'MM both.ts\n' } })
+
+      // 单文件 / --staged / add . && restore --staged . 均不能绕过脏工作区
+      for (const cmd of [
+        'git restore --staged a.txt && gh pr create --base develop',
+        'git restore --staged . && gh pr create --base develop',
+        'git add . && git restore --staged . && gh pr create --base develop',
+        'git add . && git restore --staged . && git commit -m "wip" && gh pr create --base develop',
+        'git restore a.txt && gh pr create --base develop',
+        'git restore -p . && gh pr create --base develop',
+      ]) {
+        const res = await evaluateCommand(cmd, { repoRoot: dir, runner: unstagedRunner, currentBranch: 'feature/dev-x-01' })
+        expect(res.outcome, cmd).toBe('deny')
+      }
+
+      // 纯 staged 脏工作区上 git restore --staged . 只是退回工作区, 工作区依然脏 → 必须拦截
+      expect(
+        (await evaluateCommand('git restore --staged . && gh pr create --base develop', { repoRoot: dir, runner: stagedRunner, currentBranch: 'feature/dev-x-01' })).outcome,
+      ).toBe('deny')
+
+      // git restore . 清理 unstaged(纯 unstaged 放行, 但有 staged 改动时仍拦截)
+      expect(
+        (await evaluateCommand('git restore . && gh pr create --base develop', { repoRoot: dir, runner: unstagedRunner, currentBranch: 'feature/dev-x-01' })).outcome,
+      ).toBe('allow')
+      expect(
+        (await evaluateCommand('git restore . && gh pr create --base develop', { repoRoot: dir, runner: stagedRunner, currentBranch: 'feature/dev-x-01' })).outcome,
+      ).toBe('deny')
+
+      // git restore -SW . / --staged --worktree . 全清
+      expect(
+        (await evaluateCommand('git restore -SW . && gh pr create --base develop', { repoRoot: dir, runner: bothRunner, currentBranch: 'feature/dev-x-01' })).outcome,
+      ).toBe('allow')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('3.9 getWorktreeStatus 超时抛 RunnerTimeoutError 且 evaluateCommand 按 repoTimeout 拒绝', async () => {
+    const timedOutRunner: Runner = {
+      async run(args) {
+        if (args[0] === 'status') return { code: 1, stdout: '', stderr: '', timedOut: true }
+        if (args[0] === 'branch') return { code: 0, stdout: 'feature/dev-x-01\n', stderr: '' }
+        return { code: 0, stdout: '', stderr: '' }
+      },
+    }
+    await expect(getWorktreeStatus(timedOutRunner, '/fake')).rejects.toThrow(RunnerTimeoutError)
+
+    const dir = tempRepoWithConfig({ requireCleanOnPr: true })
+    try {
+      const res = await evaluateCommand('gh pr create --base develop', {
+        repoRoot: dir,
+        runner: timedOutRunner,
+        currentBranch: 'feature/dev-x-01',
+      })
+      expect(res.outcome).toBe('deny')
+      expect(res.reason?.why).toMatch(/timed out/i)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('3.10 ghPrChecks 将 ERROR/TIMED_OUT/ACTION_REQUIRED/CANCELLED/STARTUP_FAILURE 归为 FAILURE', async () => {
+    for (const state of ['ERROR', 'TIMED_OUT', 'ACTION_REQUIRED', 'CANCELLED', 'STARTUP_FAILURE']) {
+      const r: Runner = {
+        async run() {
+          return { code: 0, stdout: JSON.stringify([{ state: 'SUCCESS' }, { state }]), stderr: '' }
+        },
+      }
+      expect(await ghPrChecks(r, '/fake', '12'), state).toBe('FAILURE')
     }
   })
 })

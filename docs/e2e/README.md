@@ -12,13 +12,13 @@
 
 | 客户端 | 接入形态 | 官方协议 | 测试用例 | 实机证据 | 本机状态 |
 |---|---|---|---|---|---|
-| DSH | 进程内插件 | [`dsh.md`](../../.agents/hooks/references/dsh.md) | [`dsh.md`](dsh.md) | [`dsh.md`](TestResult/dsh.md) | ✅ 已实测(0.0.21,2026-08-29) |
+| DSH | 进程内插件 (`tools/pre-execute`, 兼容 0.1.x–0.3.x) | [`dsh.md`](../../.agents/hooks/references/dsh.md) | [`dsh.md`](dsh.md) | [`dsh.md`](TestResult/dsh.md) | ✅ 已实测(0.0.21, 2026-08-29; 0.3.0-rc.4 契约已核验) |
 | Claude Code | stdin hook (exit 2) | [`claude-code.md`](../../.agents/hooks/references/claude-code.md) | [`claude-code.md`](claude-code.md) | [`claude-code.md`](TestResult/claude-code.md) | ✅ 已安装 2.1.224 |
 | Codex | stdin hook (exit 0+JSON) | [`codex.md`](../../.agents/hooks/references/codex.md) | [`codex.md`](codex.md) | [`codex.md`](TestResult/codex.md) | ✅ 已实测(codex-cli 0.150.1, 2026-08-29) |
-| OpenCode | stdin hook (exit 2) | [`opencode.md`](../../.agents/hooks/references/opencode.md) | [`opencode.md`](opencode.md) | [`opencode.md`](TestResult/opencode.md) | ✅ 已安装 1.18.15 |
-| Antigravity | stdin hook (exit 0+{decision}) | [`antigravity.md`](../../.agents/hooks/references/antigravity.md) | [`antigravity.md`](antigravity.md) | [`antigravity.md`](TestResult/antigravity.md) | ✅ 已实测(agy 1.1.22,2026-08-29);AGY-D2/D3 两处协议差异已修复(见证据文件) |
-| Pi | 进程内扩展 | [`pi.md`](../../.agents/hooks/references/pi.md) | [`pi.md`](pi.md) | [`pi.md`](TestResult/pi.md) | ✅ 已安装 0.84.3 |
-| Cursor | stdin hook (exit 0+JSON) | [`cursor.md`](../../.agents/hooks/references/cursor.md) | [`cursor.md`](cursor.md) | 待测 | 📝 用例已就绪 |
+| OpenCode | V2 插件 (`ctx.tool.hook('execute.before')`, `shell`/`bash`/`powershell`) | [`opencode.md`](../../.agents/hooks/references/opencode.md) | [`opencode.md`](opencode.md) | [`opencode.md`](TestResult/opencode.md) | ✅ 已在 `opencode v2.4.2` 实机核验 V2 插件加载与 `shell` 工具契约 |
+| Antigravity | stdin hook (exit 0+`{decision}`) | [`antigravity.md`](../../.agents/hooks/references/antigravity.md) | [`antigravity.md`](antigravity.md) | [`antigravity.md`](TestResult/antigravity.md) | ✅ 已实测(agy 1.1.22, 2026-08-29); AGY-D2/D3 两处协议差异已修复(见证据文件) |
+| Pi | 进程内扩展 (`tool_call` → `{block:true}`) | [`pi.md`](../../.agents/hooks/references/pi.md) | [`pi.md`](pi.md) | [`pi.md`](TestResult/pi.md) | ✅ 已实测(`@earendil-works/pi-coding-agent` 1.10.0, 8/8 PASS) |
+| Cursor | stdin hook (`beforeShellExecution`, exit 0+JSON) | [`cursor.md`](../../.agents/hooks/references/cursor.md) | [`cursor.md`](cursor.md) | 待测 | 📝 用例已就绪 |
 
 ## 统一前置条件(所有客户端)
 

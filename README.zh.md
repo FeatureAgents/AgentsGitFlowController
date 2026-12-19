@@ -215,7 +215,7 @@ AI 编码 agent 在你的仓库里工作。它通过系统提示词、项目智�
 
 #### 2. 拦截发生在执行前,不是执行后
 
-守卫挂在各平台的 pre-tool 事件上——DSH 的 `tools/pre-execute`、Pi 的 `tool_call`、CLI 客户端的 `PreToolUse`——命令分派*之前*的决策点。在那里 `deny`,命令**根本不会运行**,agent 只看到拒绝。事后检测(扫日志)无法作为强制手段——伤害早就造成了。
+守卫挂在各平台的 pre-tool 事件上——DSH 的 `tools/pre-execute`、Pi 的 `tool_call`、OpenCode 的 `execute.before`、Cursor 的 `beforeShellExecution`，以及 Claude Code / Codex / Antigravity 的 `PreToolUse`——命令分派*之前*的决策点。在那里 `deny`,命令**根本不会运行**,agent 只看到拒绝。事后检测(扫日志)无法作为强制手段——伤害早就造成了。
 
 #### 3. 敏感合并在机制上只能由人
 
@@ -325,7 +325,7 @@ archive(可选, 发布后你亲手归档)
 
 - 每个角色既可用**数组**(简写),也可用**对象** `{ branches, update?, mergeBy? }`。
 - `update`:`pr`(默认)= 只能 PR/MR 合入;`flexible` = 允许直推/本地合入(小团队)。
-- `mergeBy`(生产):`user`(默认)= 只能你点合并;`anyone` = 放行 PR 合并。
+- `mergeBy`(四角色通用): `user` = 只能你点合并; `anyone` = 放行 PR 合并(默认: `integration` / `preview` 为 `anyone`; `production` / `archive` 为 `user`)。
 - **工作区与上游基线门禁 (`worktree`)**: 可选状态与偏离度守护——`requireCleanOnPr: true` 在存在未提交改动（暂存或未暂存）时阻断 PR 发起；`requireCleanOnMerge: true` 在工作区脏时阻断本地与 PR 合并；`allowUntracked`（默认 `true`）零摩擦放行未追踪文件（`??`），在人机协作严格场景可设为 `false` 严格阻断；`requireUpstreamSynced: true` 在当前分支落后上游基线时阻断 PR 创建。支持多段复合命令（如 `git add . && git commit && gh pr create`）对后续段的干净状态动态模拟。
 - 每条分支条目是精确名或正则(自动识别)。**正则安全**:分支正则由项目作者提供并按原样编译,`featurePattern` 按整条分支名匹配(编译为 `^(?:<pattern>)$` 锚定),请写覆盖整串的表达式——`feature/`、裸 `fix` 这类子串式写法不会命中,分支会落到 `other`。`featurePattern` 与分支条目仍须避免灾难性回溯写法(如 `(\w+)+` 这类嵌套量词)。
 - **文案语言**:默认英文;加 `"locale": "zh"` 切中文,或给任意 `gitflow-guard` 子命令传 `--locale <en|zh>`(优先级:CLI 旗标 > 项目配置 > 英文)。全部用户可见文案都跟随 locale——包括 `--help`、未知子命令提示、审计为空的提示等 CLI 框架文案。
@@ -338,7 +338,7 @@ archive(可选, 发布后你亲手归档)
   registerLocale('fr', fr)
   ```
 - **未注册语言**:拦截路径对未注册的 `"locale"` 静默回退英文(设计如此——hook 不因文案缺失卡死),笔误因此容易被忽略;一行告警在 `gitflow-guard status` 中可见。
-- **校验**:角色条目重叠会被拒;非法正则会报错。**任何配置错误都会让该项目的守卫回退为"未启用"并上报**(而不是用半吊子配置)。注意:你覆盖的角色若与默认角色同名(如把 `main` 映射为 integration 而默认 archive 仍是 `main`)会触发重叠报错——需一并覆盖或去掉另一角色。
+- **校验**:角色条目重叠会被拒;非法正则会报错。**任何配置错误都会让该项目的守卫回退为"未启用"并上报**(而不是用半吊子配置)。注意:你覆盖的角色若与默认角色同名(如把 `main` 映射为 integration 而默认 archive 仍是 `main`)会触发重叠报错——可用 `[]` 或 `null` 显式清空不用的可选默认角色(如 `"archive": []`), 或将其映射到其他分支。
 - **strict 模式**:默认配置损坏时 stderr 告警一次后放行(fail-open,避免一个笔误卡死工具管道);`"strict": true` 把配置异常与内部错误翻转为**拦截**(fail-closed)——供高风险仓库选用。显式 `enabled: false` 保持静默;而*文件不存在*不再是"未启用"——内置默认(develop+main)直接生效。
 
 ---
@@ -422,15 +422,15 @@ gitflow-guard wire --client cursor --project --yes
 
 ```ts
 // OpenCode — `.opencode/plugins/gitflow-guard.ts`(随包 `opencode/gitflow-guard.ts` 的副本;
-// OpenCode 1.18+ 已移除 hooks.yaml,扩展点改为 plugins —— `tool.execute.before` 事件,
-// 拒绝语义 = 抛错; `wire --client opencode` 自动复制该文件)
+// OpenCode 2.x V2 插件 `{ id: 'gitflow-guard', setup(ctx) }`, 经 `ctx.tool.hook('execute.before', ...)`
+// 拦截 `shell` / `bash` / `powershell`, 拒绝语义 = 抛错; `wire --client opencode` 自动复制、自锚定并就地迁移旧版 V1)
 ```
 `gitflow-guard wire --client opencode` 会从包内写入此文件;非必要不建议手写。
 
 ```jsonc
-// Antigravity (Google) — .agents/hooks.json
-// (agy hook 进程 cwd = hook 配置文件所在目录,相对 bin/… 会解析失败; `wire` 项目级写绝对路径、
-// 全局写 PATH 上的 gitflow-guard。此处展示全局安装形态。)
+// Antigravity (Google) — .agents/hooks.json (全局: ~/.gemini/config/hooks.json)
+// (agy hook 进程 cwd = hook 配置文件所在目录, 相对 bin/… 会解析失败;
+// `wire` 在项目级与全局落位时均写入本机安装包自身 runner 的自锚定绝对路径。)
 {
   "gitflow-guard": {
     "PreToolUse": [
@@ -440,9 +440,9 @@ gitflow-guard wire --client cursor --project --yes
 }
 ```
 
-Cursor 使用相同的 hook 形态 —— `wire` 会替你写入对应文件：
+Cursor 使用独立的扁平 hook 形态 —— `wire --client cursor` 会替你写入对应文件：
 
-- **Cursor** —— `.cursor/hooks.json`（`hooks.beforeShellExecution`）
+- **Cursor** —— `.cursor/hooks.json`（`{ "version": 1, "hooks": { "beforeShellExecution": [{ "command": "node <runner> check --platform cursor" }] } }`）
 
 > `<npm-global>/agents-gitflow-guard/bin/...` 仅为占位 — `wire` 落位时解析为本机安装包自身 runner 的真实绝对路径（完全自锚定：不依赖客户端变量展开、不依赖 hook 进程 cwd、不依赖 PATH，目标仓库零部署）。从 ≤0.0.41 升级？对每个客户端重跑一次 `wire`，旧形态条目（变量模板/相对路径/PATH 形态）会被原位迁移。
 
@@ -452,7 +452,7 @@ Cursor 使用相同的 hook 形态 —— `wire` 会替你写入对应文件：
   ```bash
   dsh plugin --profile web add agents-gitflow-guard
   ```
-  安装后重启 DSH。包自带 `dsh.bundle.patch` 声明，`dsh plugin add` 自动把它挂为 profile 层，无需手工编辑 profile。升级使用相同命令并重启。
+  安装后重启 DSH。包自带 `dsh.bundle.patch` 声明（兼容 DSH `0.1.x`–`0.3.x`），`dsh plugin add` 自动把它挂为 profile 层，无需手工编辑 profile。升级使用相同命令并重启。
 
 - **Pi**：
   Pi 以进程内扩展装载(没有 stdin payload,也没有子进程 hook)。把随包发布的入口装进项目、包留在 devDependencies:
@@ -505,11 +505,13 @@ npm link
 
 ### 5. Hook 机制与协议细节
 
-- **平台协议规范**: Hook 从 stdin 读取 payload 并按各平台规范响应：
-  - **Claude Code / OpenCode**：`exit 2`（stderr 输出原因与指引）。
-  - **Codex**：stdout 输出 JSON `{"hookSpecificOutput":{"permissionDecision":"deny",...}}`。
-  - **Antigravity**：stdout 输出 JSON `{"decision":"deny","reason":...}` 且 `exit 0`（平台要求）。
-  - **Cursor**：stdout 输出 JSON `{"permission":"deny","user_message":...,"agent_message":...}` 且 `exit 0`。
+- **平台协议规范**: 各客户端在命令执行前通过原生协议拦截：
+  - **Claude Code**：stdin hook 返回 `exit 2`（stderr 输出原因与指引）。
+  - **Codex**：stdin hook 返回 `exit 0` + stdout JSON `{"hookSpecificOutput":{"permissionDecision":"deny",...}}`。
+  - **Antigravity**：stdin hook 返回 `exit 0` + stdout JSON `{"decision":"deny","reason":...}`（平台要求 exit 0）。
+  - **Cursor**：`beforeShellExecution` stdin hook 返回 `exit 0` + stdout JSON `{"permission":"deny","user_message":...,"agent_message":...}`。
+  - **OpenCode**：OpenCode 2.x V2 插件（`{ id: 'gitflow-guard', setup(ctx) }` + `ctx.tool.hook('execute.before', ...)`）拦截 `shell` / `bash` / `powershell` 并在拒绝时抛错（内部经 stdin JSON 调用 `check --platform opencode`）。
+  - **DSH**：进程内 Cordis 插件（`tools/pre-execute`，兼容 DSH `0.1.x`–`0.3.x`）返回 `{ kind: 'deny', reason }`。
   - **Pi**：进程内扩展监听 `tool_call` 事件并返回 `{ block: true, reason }`。
 
 - **仅拦截前置事件**: 门禁在命令执行*前*完成拦截，无需后置清理或消耗特许令牌。
@@ -620,7 +622,7 @@ npm test                # 单测: classify / gate / config / cli / repo / platfo
 npm run typecheck       # tsc --noEmit, 0 Error
 npm run build           # tsdown → lib/(CLI 与插件共用)
 npm run check:pins      # 校验 package.json 版本与 CHANGELOG 标题及版本示例一致
-npm run check:readmes   # 校验 11 语言 README 结构对称(44 标题 / 7 表格 / 17 TOC 项)
+npm run check:readmes   # 校验 11 语言 README 结构对称(45 标题 / 7 表格 / 18 TOC 项)
 npm run verify:matrix   # 连续复测矩阵: DSH 逻辑 + zh 文案回归 + 多平台 hook 编码 + Pi 扩展
 npm run test:git-matrix # 169 项 git 决策矩阵(对真实仓库执行)
 npm run test:realflow   # feature 分支生命周期端到端(对真实远端执行)

@@ -111,7 +111,7 @@ function normalizeRole(
 export function mergeConfig(raw: unknown): ConfigLoadResult {
   const errors: string[] = []
   const warnings: string[] = []
-  if (typeof raw !== 'object' || raw === null) {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
     return { config: null, errors: ['Config file must be a JSON object'], warnings, usingDefaults: false }
   }
   const r = raw as Record<string, unknown>
@@ -122,7 +122,9 @@ export function mergeConfig(raw: unknown): ConfigLoadResult {
   // 深度合并: 从内置默认出发, 用户写到的字段覆盖默认(深拷贝, 防共享嵌套对象污染)
   const config: GuardConfig = structuredClone(DEFAULT_CONFIG)
   if (typeof r.enabled === 'boolean') config.enabled = r.enabled
+  else if (r.enabled !== undefined) errors.push('enabled must be a boolean')
   if (typeof r.featurePattern === 'string' && r.featurePattern !== '') config.featurePattern = r.featurePattern
+  else if (r.featurePattern !== undefined) errors.push('featurePattern must be a non-empty string')
   if (typeof r.locale === 'string' && r.locale !== '') {
     config.locale = r.locale
     // locale 放开为任意字符串(P2-2): 已注册语言原样生效; 未注册的告警不禁用, 消费端 resolveLocale 回退 en
@@ -130,12 +132,15 @@ export function mergeConfig(raw: unknown): ConfigLoadResult {
   } else if (r.locale !== undefined) {
     errors.push('locale must be a string')
   }
-  if (typeof r.ci === 'object' && r.ci !== null) {
+  if (typeof r.ci === 'object' && r.ci !== null && !Array.isArray(r.ci)) {
     const ci = r.ci as Record<string, unknown>
     if (typeof ci.enabled === 'boolean') config.ci.enabled = ci.enabled
+    else if (ci.enabled !== undefined) errors.push('ci.enabled must be a boolean')
+  } else if (r.ci !== undefined) {
+    errors.push('ci must be an object')
   }
 
-  if (typeof r.worktree === 'object' && r.worktree !== null) {
+  if (typeof r.worktree === 'object' && r.worktree !== null && !Array.isArray(r.worktree)) {
     const wt = r.worktree as Record<string, unknown>
     config.worktree = config.worktree ? { ...config.worktree } : {}
     if (typeof wt.requireCleanOnPr === 'boolean') config.worktree.requireCleanOnPr = wt.requireCleanOnPr
@@ -153,30 +158,45 @@ export function mergeConfig(raw: unknown): ConfigLoadResult {
     errors.push('worktree must be an object')
   }
 
-  // 角色级合并: 用户写到的角色覆盖默认, 未写的沿用默认(integration/archive 由默认提供, 不再必填)
-  if (r.branches !== undefined && (typeof r.branches !== 'object' || r.branches === null)) {
+  // 角色级合并: 用户写到的角色覆盖默认, 未写的沿用默认(integration/archive 由默认提供, 不再必填);
+  // 可选角色(preview/production/archive)显式设为 null 或 [] 时清空该角色(便于 trunk 用户把 main 映射到 integration/production)
+  const validBranchesObj = typeof r.branches === 'object' && r.branches !== null && !Array.isArray(r.branches)
+  if (r.branches !== undefined && !validBranchesObj) {
     errors.push('branches must be an object')
   }
-  const b = (r.branches ?? {}) as Record<string, unknown>
+  const b = (validBranchesObj ? r.branches : {}) as Record<string, unknown>
+  const isClearRole = (v: unknown): boolean => v === null || (Array.isArray(v) && v.length === 0)
   if ('integration' in b) {
     const { role, errors: e } = normalizeRole(b.integration, 'integration', 'pr', 'anyone')
     config.branches.integration = role
     errors.push(...e)
   }
   if (b.preview !== undefined) {
-    const { role, errors: e } = normalizeRole(b.preview, 'preview', 'pr', 'anyone')
-    config.branches.preview = role
-    errors.push(...e)
+    if (isClearRole(b.preview)) {
+      delete config.branches.preview
+    } else {
+      const { role, errors: e } = normalizeRole(b.preview, 'preview', 'pr', 'anyone')
+      config.branches.preview = role
+      errors.push(...e)
+    }
   }
   if (b.production !== undefined) {
-    const { role, errors: e } = normalizeRole(b.production, 'production', 'pr', 'user')
-    config.branches.production = role
-    errors.push(...e)
+    if (isClearRole(b.production)) {
+      delete config.branches.production
+    } else {
+      const { role, errors: e } = normalizeRole(b.production, 'production', 'pr', 'user')
+      config.branches.production = role
+      errors.push(...e)
+    }
   }
   if (b.archive !== undefined) {
-    const { role, errors: e } = normalizeRole(b.archive, 'archive', 'pr', 'user')
-    config.branches.archive = role
-    errors.push(...e)
+    if (isClearRole(b.archive)) {
+      delete config.branches.archive
+    } else {
+      const { role, errors: e } = normalizeRole(b.archive, 'archive', 'pr', 'user')
+      config.branches.archive = role
+      errors.push(...e)
+    }
   }
 
   if (strict !== undefined) config.strict = strict

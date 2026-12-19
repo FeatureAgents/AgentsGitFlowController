@@ -7,12 +7,13 @@
 
 | 客户端 | 文件 | 状态 |
 |---|---|---|
-| DSH | `dsh.md` | ✅ 已实测(2026-08-29,重启后) |
+| DSH | `dsh.md` | ✅ 已实测(2026-08-29, 重启后; 0.3.0-rc.4 契约已核验) |
 | Claude Code | `claude-code.md` | ✅ 已实测(2026-08-29) |
 | Codex | `codex.md` | ✅ 已实测(codex-cli 0.150.1, 2026-08-29) |
-| OpenCode | `opencode.md` | ❌ 已实测,发现缺陷(hook 在 1.18 不生效) |
-| Antigravity | `antigravity.md` | ✅ 已实测(agy 1.1.22,2026-08-29);拦截/放行全通,2 处协议差异待修复 |
-| Pi | `pi.md` | ✅ 已实测(2026-08-29 重跑) |
+| OpenCode | `opencode.md` | ✅ 已迁移至插件机制(1.18 `hooks.yaml` 失效归档见文件; V2 插件已在 `opencode v2.4.2` 核验加载与 `shell` 工具契约) |
+| Antigravity | `antigravity.md` | ✅ 已实测(agy 1.1.22, 2026-08-29); 拦截/放行全通, AGY-D2/D3 协议差异已修复 |
+| Pi | `pi.md` | ✅ 已实测(2026-08-29 重跑; `pi 1.10.0` 8/8 PASS) |
+| Cursor | 待测 | 📝 用例已就绪(`docs/e2e/cursor.md`), 待实机补证 |
 
 ## 证据规范(每个客户端文件必含)
 

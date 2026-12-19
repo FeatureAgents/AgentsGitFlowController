@@ -113,8 +113,9 @@ export async function ghPrChecks(runner: Runner, cwd: string, pr: string | null)
     const states = JSON.parse(r.stdout) as Array<{ state?: unknown }>
     if (!Array.isArray(states) || states.length === 0) return null
     const distinct = new Set(states.map((s) => String(s.state ?? '')))
-    // 任一失败 → FAILURE; 否则存在待运行 → PENDING; 其余 → SUCCESS
-    if (distinct.has('FAILURE')) return 'FAILURE'
+    // 任一失败/异常状态 → FAILURE; 否则存在待运行 → PENDING; 其余 → SUCCESS
+    const FAILURE_STATES = ['FAILURE', 'ERROR', 'TIMED_OUT', 'ACTION_REQUIRED', 'CANCELLED', 'STARTUP_FAILURE']
+    if (FAILURE_STATES.some((s) => distinct.has(s))) return 'FAILURE'
     if (distinct.has('PENDING') || distinct.has('IN_PROGRESS') || distinct.has('QUEUED')) return 'PENDING'
     return 'SUCCESS'
   } catch {
@@ -131,6 +132,7 @@ export function resolvePrTarget(info: { base: string; head: string } | null, con
 /** 查询工作区暂存区与未追踪文件状态(git status --porcelain=v1 -uall) */
 export async function getWorktreeStatus(runner: Runner, cwd: string): Promise<WorktreeStatusFact | null> {
   const r = await runner.run(['status', '--porcelain=v1', '-uall'], cwd)
+  if (r.timedOut) throw new RunnerTimeoutError('git status --porcelain timed out')
   if (r.code !== 0) {
     return null
   }

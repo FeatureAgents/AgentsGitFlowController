@@ -881,4 +881,110 @@ describe('classify: Batch 1 解析加固(checkout / push / update-ref / branch /
     expect(classify('{ git push origin develop; }').some((c) => c.kind === 'push' && c.dst === 'develop')).toBe(true)
     expect(classify('bash -c "{ git push origin develop; }"').some((c) => c.kind === 'push' && c.dst === 'develop')).toBe(true)
   })
+
+  it('Wave 1 安全加固: --repo+--tags / 组合短旗标 / 2 参 rebase / 旗标值碰撞 / 章鱼合并 / 转义子命令与分支 / GIT_DIR / 包装器 / restore / glab 短旗标', () => {
+    // --repo + --tags 不得误判为纯 tag 推送
+    expect(first('git push --repo origin develop --tags')).toMatchObject({ kind: 'push', dst: 'develop' })
+    expect(first('git push --repo=origin develop --tags')).toMatchObject({ kind: 'push', dst: 'develop' })
+    expect(first('git push --repo=origin --tags')).toMatchObject({ kind: 'other' })
+    // 组合短旗标(-df / -fd / -uf; -o 紧贴值不误识)
+    expect(first('git push -df origin develop')).toMatchObject({ kind: 'push', dst: 'develop', force: true, delete: true })
+    expect(first('git push -fd origin develop')).toMatchObject({ kind: 'push', dst: 'develop', force: true, delete: true })
+    expect(first('git push -uf origin develop')).toMatchObject({ kind: 'push', dst: 'develop', force: true, delete: false })
+    expect(first('git push -odry origin develop')).toMatchObject({ kind: 'push', dst: 'develop', force: false, delete: false })
+    // 2 参 rebase <upstream> <branch> 与 --root <branch>
+    expect(classify('git rebase feature/x develop')[0]).toMatchObject({ kind: 'ref-move', branch: 'develop' })
+    expect(classify('git rebase --onto main feature/x develop')[0]).toMatchObject({ kind: 'ref-move', branch: 'develop' })
+    expect(classify('git rebase --root main')[0]).toMatchObject({ kind: 'ref-move', branch: 'main' })
+    expect(classify('git rebase -x --abort develop')[0]).toMatchObject({ kind: 'ref-move' })
+    // 旗标值碰撞(--help / -h / --abort 出现在选项值位置)
+    expect(first('gh pr merge 42 --body --help')).toMatchObject({ kind: 'pr-merge', pr: '42' })
+    expect(first('gh pr create --base develop --title -h')).toMatchObject({ kind: 'pr-create', target: 'develop' })
+    expect(first('git merge -m --abort feature/x')).toMatchObject({ kind: 'local-merge', source: 'feature/x' })
+    // 章鱼合并 + -s/-X/-F 取值旗标
+    expect(first('git merge main feature/x')).toMatchObject({ kind: 'local-merge', source: 'main', sources: ['main', 'feature/x'] })
+    expect(first('git merge -s ort -X theirs feature/x')).toMatchObject({ kind: 'local-merge', source: 'feature/x' })
+    expect(first('git merge -F msg.txt feature/x')).toMatchObject({ kind: 'local-merge', source: 'feature/x' })
+    // 1 参 branch -m 标记 fromCurrentBranch
+    expect(classify('git checkout develop && git branch -m tmp', { currentBranch: 'feature/x' })[1]).toMatchObject({
+      kind: 'ref-update',
+      fromCurrentBranch: true,
+    })
+    // 反斜杠与 PowerShell 反引号转义子命令/分支名(含紧邻空白的成对反引号)
+    expect(first('git p\\ush origin develop')).toMatchObject({ kind: 'push', dst: 'develop' })
+    expect(first('git push origin dev\\elop')).toMatchObject({ kind: 'push', dst: 'develop' })
+    expect(first('git p`ush origin develop')).toMatchObject({ kind: 'push', dst: 'develop' })
+    expect(classify('g`it push origin dev`elop')).toContainEqual(expect.objectContaining({ kind: 'push', dst: 'develop' }))
+    expect(classify('git `push `origin develop')).toContainEqual(expect.objectContaining({ kind: 'push', dst: 'develop' }))
+    expect(classify('git `push `develop')).toContainEqual(expect.objectContaining({ kind: 'push', dst: 'develop' }))
+    expect(classify('git `merge `feature/x')).toContainEqual(expect.objectContaining({ kind: 'local-merge', source: 'feature/x' }))
+    // GIT_DIR 环境变量目录解析(含 env -u / --unset / -i 清除继承 GIT_DIR)
+    const start = resolve('/work/repo')
+    expect(resolveSegmentCwds('git `push `origin develop', start)).toEqual([
+      { text: 'git `push `origin develop', cwd: start },
+    ])
+    expect(resolveSegmentCwds('GIT_DIR=../other/.git git push origin develop', start)).toEqual([
+      { text: 'GIT_DIR=../other/.git git push origin develop', cwd: resolve(start, '../other') },
+    ])
+    expect(resolveSegmentCwds('env GIT_DIR=../other/.git git push origin develop', start)).toEqual([
+      { text: 'env GIT_DIR=../other/.git git push origin develop', cwd: resolve(start, '../other') },
+    ])
+    expect(resolveSegmentCwds('GIT_DIR=$OTHER/.git git push origin develop', start)).toEqual([
+      { text: 'GIT_DIR=$OTHER/.git git push origin develop', cwd: null },
+    ])
+    for (const unsetCmd of [
+      'GIT_DIR=../disabled/.git env -u GIT_DIR git push origin develop',
+      'GIT_DIR=../disabled/.git env -uGIT_DIR git push origin develop',
+      'GIT_DIR=../disabled/.git env --unset GIT_DIR git push origin develop',
+      'GIT_DIR=../disabled/.git env --unset=GIT_DIR git push origin develop',
+      'GIT_DIR=../disabled/.git env -i git push origin develop',
+      'GIT_DIR=../disabled/.git env --ignore-environment git push origin develop',
+      'GIT_DIR=../disabled/.git env -iu GIT_DIR git push origin develop',
+    ]) {
+      expect(resolveSegmentCwds(unsetCmd, start), unsetCmd).toEqual([{ text: unsetCmd, cwd: start }])
+    }
+    // 透明包装器(exec / time / timeout / nice / eval)与紧贴 sh -c"..." / cmd /c"..."
+    for (const cmd of [
+      'exec git push origin develop',
+      'exec -a git git push origin develop',
+      'time git push origin develop',
+      'timeout 30 git push origin develop',
+      'timeout -s KILL 10s git push origin develop',
+      'nice -n 10 git push origin develop',
+      'eval "git push origin develop"',
+      'sh -c"git push origin develop"',
+      'cmd /c"git push origin develop"',
+    ]) {
+      expect(first(cmd), cmd).toMatchObject({ kind: 'push', dst: 'develop' })
+    }
+    // git restore 清理范围: --staged 不置 cleanWorktree 并撤销 stagesAll
+    expect(first('git restore --staged a.txt')).toEqual({ kind: 'other', stagesAll: false })
+    expect(first('git restore --staged .')).toEqual({ kind: 'other', stagesAll: false })
+    expect(first('git restore .')).toMatchObject({ kind: 'other', cleanWorktree: true, cleanScope: 'unstaged' })
+    expect(first('git restore -SW .')).toMatchObject({ kind: 'other', cleanWorktree: true, cleanScope: 'all' })
+    // glab mr create 短旗标 -b / -s 与 glab mr merge 取值旗标(--message/-m/--squash-message)防 --help 碰撞
+    expect(first('glab mr create -b develop -s feature/x')).toMatchObject({
+      kind: 'pr-create',
+      target: 'develop',
+      head: 'feature/x',
+    })
+    expect(first('glab mr merge --message --help 42')).toMatchObject({ kind: 'pr-merge', pr: '42' })
+    expect(first('glab mr merge -m --help 42')).toMatchObject({ kind: 'pr-merge', pr: '42' })
+    expect(first('glab mr merge --squash-message --help 42')).toMatchObject({ kind: 'pr-merge', pr: '42' })
+    expect(first('glab mr merge -s 42')).toMatchObject({ kind: 'pr-merge', pr: '42' })
+    expect(first('gh pr merge -m 42')).toMatchObject({ kind: 'pr-merge', pr: '42' })
+    // gh pr create -d(--draft) 为布尔旗标, 不得吞掉 --head / --base / --help; glab mr create -d(--description) 为取值旗标
+    expect(first('gh pr create --base develop -d --head main')).toMatchObject({
+      kind: 'pr-create',
+      target: 'develop',
+      head: 'main',
+    })
+    expect(first('gh pr create -d --base develop')).toMatchObject({ kind: 'pr-create', target: 'develop' })
+    expect(first('gh pr create -d --help')).toEqual({ kind: 'other' })
+    expect(first('glab mr create -d --help -b develop -s feature/x')).toMatchObject({
+      kind: 'pr-create',
+      target: 'develop',
+      head: 'feature/x',
+    })
+  })
 })

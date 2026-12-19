@@ -215,7 +215,7 @@ AI コーディングエージェントはリポジトリ内で直接作業し�
 
 #### 2. 実行後検知ではなく、実行前ブロック
 
-本ガードは各プラットフォームのツール実行前イベント — DSH の `tools/pre-execute`、Pi の `tool_call`、CLI クライアントの `PreToolUse` フック —（コマンドがディスパッチされる直前の決定ポイント）にフックします。ここで `deny` されたコマンドは **一切実行されません**。エージェントは拒否結果のみを受け取ります。事後検出（ログスキャン）は強制手段として機能しません — 被害はすでに発生してしまっているからです。
+本ガードは各プラットフォームのツール実行前イベント — DSH の `tools/pre-execute`、Pi の `tool_call`、OpenCode の `execute.before`、Cursor の `beforeShellExecution`、および Claude Code / Codex / Antigravity の `PreToolUse` —（コマンドがディスパッチされる直前の決定ポイント）にフックします。ここで `deny` されたコマンドは **一切実行されません**。エージェントは拒否結果のみを受け取ります。事後検出（ログスキャン）は強制手段として機能しません — 被害はすでに発生してしまっているからです。
 
 #### 3. 重要なマージにおける改ざん不可能な人間の介在
 
@@ -325,7 +325,7 @@ archive (任意; リリース後に人間がアーカイブ)
 
 - 各役割には **配列**（短縮形）または **オブジェクト** `{ branches, update?, mergeBy? }` を指定できます。
 - `update`: `pr`（デフォルト）= PR/MR 経由でのみ合流可能; `flexible` = 直接プッシュおよびローカルマージを許可（小規模チーム向け）。
-- `mergeBy`（production）: `user`（デフォルト）= 人間のみがマージボタンをクリック可能; `anyone` = PR マージを許可。
+- `mergeBy`（全 4 役割共通）: `user` = 人間のみがマージボタンをクリック可能; `anyone` = PR マージを許可（デフォルト: `integration` / `preview` は `anyone`、`production` / `archive` は `user`）。
 - **ワークツリーと上流ベースラインガード (`worktree`)**: 任意の状態および乖離度チェック —— `requireCleanOnPr: true` は未コミットのステージ/未ステージ変更がある場合に PR 作成をブロックします。`requireCleanOnMerge: true` はワークツリーがダーティな状態でのローカルおよび PR マージをブロックします。`allowUntracked`（デフォルト `true`）は未追跡ファイル（`??`）を摩擦なく許可し、人間と AI の厳格な共同開発環境では `false` に設定してブロックできます。`requireUpstreamSynced: true` はブランチが上流ベースラインより遅れている場合に PR 作成をブロックします。複合コマンド（例: `git add . && git commit && gh pr create`）では後続セグメントに対してクリーン状態が動的にシミュレートされます。
 - 各ブランチ項目は完全一致名または正規表現（自動判別）です。**正規表現の安全性**: ブランチパターンはそのままコンパイルされ、`featurePattern` はブランチ名の全体に対して照合されます（`^(?:<pattern>)$` としてコンパイル）。全体を覆う式を書き、`feature/` や裸の `fix` のような部分一致前提の書き方では一致せず `other` に分類されます。`featurePattern` やブランチエントリで壊滅的なバックトラッキングを引き起こす構文（`(\w+)+` などのネストされた量詞）は避けてください。
 - **言語設定**: メッセージはデフォルトで英語です。`"locale": "zh"` を追加すると中国語に切り替わります。また、任意の `gitflow-guard` サブコマンドに `--locale <en|zh>` を渡すこともできます（優先順位: CLI フラグ > プロジェクト設定 > 英語）。`--help` や未知のコマンド通知、空の監査ログ行など、すべての CLI フレームワークテキストが locale に追従します。
@@ -339,7 +339,7 @@ archive (任意; リリース後に人間がアーカイブ)
   registerLocale('fr', fr)
   ```
 - **未登録言語**: 登録されていない `"locale"` 値は、インターセプト処理中に自動的に英語にフォールバックします（フック処理が言語の不備で停止しないための設計です）。タイポがある場合は `gitflow-guard status` に警告が表示されます。
-- **バリデーション**: 役割間で重複するブランチ定義は拒否されます。無効な正規表現も拒否されます。**設定エラーがある場合、不完全な推測設定を適用するのではなく、プロジェクトのガードを「無効」として扱い報告します**。デフォルトの役割と同じブランチ名でオーバーライドする場合（例: デフォルトの archive が `main` のまま `main` を integration に設定する）は重複エラーとなりますので、もう一方の役割も明示的に上書きまたは削除してください。
+- **バリデーション**: 役割間で重複するブランチ定義は拒否されます。無効な正規表現も拒否されます。**設定エラーがある場合、不完全な推測設定を適用するのではなく、プロジェクトのガードを「無効」として扱い報告します**。デフォルトの役割と同じブランチ名でオーバーライドする場合（例: デフォルトの archive が `main` のまま `main` を integration に設定する）は重複エラーとなりますので、使用しない任意のデフォルト役割は `[]` または `null`（例: `"archive": []`）で明示的にクリアするか、別のブランチに割り当ててください。
 - **Strict モード**: デフォルトでは壊れた設定に対して stderr に 1 回警告を出力した上でコマンドを通過させます（fail-open、タイポでツールチェーンが停止するのを防ぐため）。`"strict": true` を指定すると、設定エラーや内部エラー時に **ブロック** します（fail-closed、高リスクリポジトリ向け）。明示的な `enabled: false` は通知を出さず静かに停止します。また、*ファイルが存在しないこと* はエラーではなく、組み込みデフォルト（develop+main）が有効になります。
 
 ---
@@ -422,16 +422,15 @@ gitflow-guard wire --client cursor --project --yes
 
 ```ts
 // OpenCode — `.opencode/plugins/gitflow-guard.ts`（パッケージ同梱の `opencode/gitflow-guard.ts` の複製;
-// OpenCode 1.18+ では hooks.yaml が廃止され、拡張ポイントが plugins（`tool.execute.before` イベント、
-// 拒否 = 例外スロー）に移行しました。`wire --client opencode` が自動的に配置します）
+// OpenCode 2.x V2 プラグイン `{ id: 'gitflow-guard', setup(ctx) }` が `ctx.tool.hook('execute.before', ...)` で
+// `shell` / `bash` / `powershell` を監視し、拒否 = 例外スロー。`wire --client opencode` が複製・自己アンカー・旧 V1 のその場移行を実行）
 ```
 `gitflow-guard wire --client opencode` がこのファイルをパッケージから書き込みます。手書きは推奨されません。
 
 ```jsonc
-// Antigravity (Google) — .agents/hooks.json
+// Antigravity (Google) — .agents/hooks.json (グローバル: ~/.gemini/config/hooks.json)
 // (agy hook プロセスの cwd は設定ファイルのあるディレクトリとなるため、bin/ への相対パスは失敗します。
-// `wire` はプロジェクト単位では絶対パス、グローバルでは PATH 上の gitflow-guard を書き込みます。
-// ここではグローバルインストールの形式を示しています。)
+// `wire` はプロジェクト・グローバルの両スコープで常にインストール済みパッケージ自身の自己アンカー絶対パスを書き込みます。)
 {
   "gitflow-guard": {
     "PreToolUse": [
@@ -441,9 +440,9 @@ gitflow-guard wire --client cursor --project --yes
 }
 ```
 
-Cursor も同じフック形式を使用します — `wire` がファイルを書き込みます：
+Cursor は独自のフラットなフック形式を使用します — `wire --client cursor` がファイルを書き込みます：
 
-- **Cursor** — `.cursor/hooks.json`（`hooks.beforeShellExecution`）
+- **Cursor** — `.cursor/hooks.json`（`{ "version": 1, "hooks": { "beforeShellExecution": [{ "command": "node <runner> check --platform cursor" }] } }`）
 
 > `<npm-global>/agents-gitflow-guard/bin/...` はプレースホルダーです — `wire` は実行時に、インストール済みパッケージ自身の runner の絶対パスを解決して書き込みます（完全自己アンカー型：クライアント変数展開・hook プロセスの cwd・PATH に依存せず、対象リポジトリへの配置も不要）。≤0.0.41 からのアップグレード時は、クライアントごとに `wire` を再実行すれば旧形式のエントリ（変数テンプレート／相対パス／PATH 形式）をその場でマイグレーションします。
 
@@ -453,7 +452,7 @@ Cursor も同じフック形式を使用します — `wire` がファイルを�
   ```bash
   dsh plugin --profile web add agents-gitflow-guard
   ```
-  インストール後に DSH を再起動します。パッケージは `dsh.bundle.patch` を宣言しているため、`dsh plugin add` によって自動的にプロファイル層として組み込まれ、手動でのプロファイル編集は不要です。アップグレード時も同じコマンドを実行して再起動します。
+  インストール後に DSH を再起動します。パッケージは `dsh.bundle.patch` を宣言しているため（DSH `0.1.x`–`0.3.x` 互換）、`dsh plugin add` によって自動的にプロファイル層として組み込まれ、手動でのプロファイル編集は不要です。アップグレード時も同じコマンドを実行して再起動します。
 
 - **Pi**：
   Pi はプロセス内拡張として読み込まれます（stdin ペイロードや子プロセスフックはありません）。パッケージ同梱のエントリポイントをプロジェクトに配置し、パッケージを devDependencies に追加します：
@@ -506,11 +505,13 @@ npm link
 
 ### 5. Hook メカニズムと技術仕様
 
-- **プラットフォームプロトコル仕様**: Hook は stdin からペイロードを読み取り、各プラットフォームの仕様に従って応答します：
-  - **Claude Code / OpenCode**: `exit 2`（stderr に拒否理由と次のステップを出力）。
-  - **Codex**: stdout に JSON `{"hookSpecificOutput":{"permissionDecision":"deny",...}}` を出力。
-  - **Antigravity**: stdout に JSON `{"decision":"deny","reason":...}` を出力し、`exit 0` を維持（プラットフォーム要件）。
-  - **Cursor**: stdout に JSON `{"permission":"deny","user_message":...,"agent_message":...}` を出力し、`exit 0` を維持。
+- **プラットフォームプロトコル仕様**: 各クライアントはツール実行前にネイティブプロトコルでインターセプトします：
+  - **Claude Code**: stdin フックで `exit 2` を返却（stderr に拒否理由と次のステップを出力）。
+  - **Codex**: stdin フックで `exit 0` + stdout JSON `{"hookSpecificOutput":{"permissionDecision":"deny",...}}` を出力。
+  - **Antigravity**: stdin フックで `exit 0` + stdout JSON `{"decision":"deny","reason":...}` を出力（プラットフォーム要件）。
+  - **Cursor**: `beforeShellExecution` stdin フックで `exit 0` + stdout JSON `{"permission":"deny","user_message":...,"agent_message":...}` を出力。
+  - **OpenCode**: OpenCode 2.x V2 プラグイン（`{ id: 'gitflow-guard', setup(ctx) }` + `ctx.tool.hook('execute.before', ...)`）が `shell` / `bash` / `powershell` を監視し、拒否時に例外をスロー（内部で stdin JSON 経由の `check --platform opencode` を呼び出し）。
+  - **DSH**: プロセス内 Cordis プラグイン（`tools/pre-execute`、DSH `0.1.x`–`0.3.x` 互換）が `{ kind: 'deny', reason }` を返却。
   - **Pi**: プロセス内拡張が `tool_call` イベントをリッスンし、`{ block: true, reason }` を返却。
 
 - **事前イベントのみをインターセプト**: コマンド実行*前*にブロックを行うため、事後のクリーンアップやパーミットトークンの消費処理は一切不要です。
@@ -621,7 +622,7 @@ npm test                # 単体テスト: classify / gate / config / cli / repo
 npm run typecheck       # 型チェック: tsc --noEmit, 0 Error
 npm run build           # ビルド: tsdown → lib/ (CLI とプラグインで共有)
 npm run check:pins      # package.json バージョンと CHANGELOG 見出し・README 内のピン留め整合性チェック
-npm run check:readmes   # 全 11 言語の README が構造的に対称であることを検証 (44 見出し / 7 テーブル / 17 目次項目)
+npm run check:readmes   # 全 11 言語の README が構造的に対称であることを検証 (45 見出し / 7 テーブル / 18 目次項目)
 npm run verify:matrix   # 連続回帰マトリクステスト: DSH ロジック + zh ロケール + 複数クライアント hook + Pi 拡張
 npm run test:git-matrix # 実リポジトリに対する 169 ケースの Git 判定マトリクス
 npm run test:realflow   # 実リモートに対する feature ブランチライフサイクルのエンドツーエンドテスト

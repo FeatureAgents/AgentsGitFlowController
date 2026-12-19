@@ -4,13 +4,28 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
+import { fileURLToPath } from 'node:url'
 import { applyWire, resolveRunnerPath } from '../src/wire'
-import pluginFactory, { resolveGuardTarget } from '../opencode/gitflow-guard'
+import {
+  createOpenCodePlugin,
+  resolveGuardTarget,
+  type OpenCodeV2Plugin,
+  type OpenCodeV2ToolBeforeEvent,
+} from '../opencode/gitflow-guard'
 
 const execFileP = promisify(execFile)
+const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url))
+
+describe('opencode: dogfood 与随包源文件字节同步', () => {
+  it('.opencode/plugins/gitflow-guard.ts 与 opencode/gitflow-guard.ts 保持完全一致', () => {
+    const shipped = readFileSync(join(REPO_ROOT, 'opencode', 'gitflow-guard.ts'), 'utf8').replace(/\r\n/g, '\n')
+    const dogfood = readFileSync(join(REPO_ROOT, '.opencode', 'plugins', 'gitflow-guard.ts'), 'utf8').replace(/\r\n/g, '\n')
+    expect(dogfood).toBe(shipped)
+  })
+})
 
 describe('opencode: resolveGuardTarget 跨平台解析', () => {
-  it('win32 兜底使用 gitflow-guard.cmd + shell:true, 绝不拼接 node gitflow-guard', () => {
+  it('win32 兜底使用 gitflow-guard.cmd + shell:true(交 buildSpawnCommand 走 ComSpec), 绝不拼接 node gitflow-guard', () => {
     const target = resolveGuardTarget({
       platform: 'win32',
       env: {},
@@ -208,6 +223,22 @@ function assertWiredPaths(pluginPath: string): void {
   expect(wired).toContain(`const WIRED_NODE_PATH = ${JSON.stringify(expectedNode)}`)
 }
 
+async function mountWiredV2(plugin: OpenCodeV2Plugin, directory: string): Promise<(event: OpenCodeV2ToolBeforeEvent) => Promise<void> | void> {
+  expect(plugin.id).toBe('gitflow-guard')
+  let handler: ((event: OpenCodeV2ToolBeforeEvent) => Promise<void> | void) | undefined
+  await plugin.setup({
+    location: { directory },
+    tool: {
+      hook: (ev, fn) => {
+        expect(ev).toBe('execute.before')
+        handler = fn
+      },
+    },
+  })
+  expect(handler).toEqual(expect.any(Function))
+  return handler!
+}
+
 function saveStubEnv() {
   return {
     GITFLOW_GUARD_BIN: process.env.GITFLOW_GUARD_BIN,
@@ -224,8 +255,8 @@ function restoreStubEnv(prev: ReturnType<typeof saveStubEnv>): void {
   }
 }
 
-describe('opencode: wire 落位与插件进程通信回归(零 lib/ 依赖)', () => {
-  it('动态导入已 wired 插件 → 注入真实路径 + stub 验证 spawn/stdin JSON/拦截与放行', async () => {
+describe('opencode: wire 落位与 V2 插件进程通信回归(零 lib/ 依赖)', () => {
+  it('动态导入已 wired V2 插件 → 注入真实路径 + stub 验证 shell/bash 拦截与放行', async () => {
     const repoRaw = mkdtempSync(join(tmpdir(), 'gfguard-opencode-live-'))
     const stub = createGuardStub()
     const prevEnv = saveStubEnv()
@@ -248,13 +279,12 @@ describe('opencode: wire 落位与插件进程通信回归(零 lib/ 依赖)', ()
       assertWiredPaths(pluginPath)
 
       process.env.STUB_EXPECTED_CWD = repo
-      const mod = (await import(pluginPath)) as { default: typeof pluginFactory }
-      const plugin = await mod.default({ directory: repo })
-      const handler = plugin['tool.execute.before']
+      const mod = (await import(pluginPath)) as { default: OpenCodeV2Plugin }
+      const handler = await mountWiredV2(mod.default, repo)
 
-      await expect(handler({ tool: 'bash' }, { args: { command: 'git push origin develop' } })).rejects.toThrow(/Protected branch/)
-      await expect(handler({ tool: 'bash' }, { args: { command: 'git push origin feature/x' } })).resolves.toBeUndefined()
-      await expect(handler({ tool: 'read' }, { args: { command: 'git push origin develop' } })).resolves.toBeUndefined()
+      await expect(handler({ tool: 'shell', input: { command: 'git push origin develop' } })).rejects.toThrow(/Protected branch/)
+      await expect(handler({ tool: 'shell', input: { command: 'git push origin feature/x' } })).resolves.toBeUndefined()
+      await expect(handler({ tool: 'read', input: { command: 'git push origin develop' } })).resolves.toBeUndefined()
 
       const logs = readStubLog(stub.logFile)
       expect(logs).toHaveLength(2)
@@ -300,19 +330,19 @@ describe('opencode: wire 落位与插件进程通信回归(零 lib/ 依赖)', ()
 
       expect(await applyWire('opencode', pluginPath, false, false)).toBe('added')
       assertWiredPaths(pluginPath)
-      const mod = (await import(pluginPath)) as { default: typeof pluginFactory }
+      const mod = (await import(pluginPath)) as { default: OpenCodeV2Plugin }
 
       process.env.STUB_ARCHIVE_DIR = mainRepo
       process.env.STUB_EXPECTED_CWD = wt
-      const fromMain = await mod.default({ directory: mainRepo })
+      const fromMain = await mountWiredV2(mod.default, mainRepo)
       await expect(
-        fromMain['tool.execute.before']({ tool: 'bash' }, { args: { command: 'git merge develop', workdir: wt } }),
+        fromMain({ tool: 'shell', input: { command: 'git merge develop', workdir: wt } }),
       ).resolves.toBeUndefined()
 
       process.env.STUB_EXPECTED_CWD = mainRepo
-      const fromWt = await mod.default({ directory: wt })
+      const fromWt = await mountWiredV2(mod.default, wt)
       await expect(
-        fromWt['tool.execute.before']({ tool: 'bash' }, { args: { command: 'git merge feature/wt', workdir: '../main' } }),
+        fromWt({ tool: 'shell', input: { command: 'git merge feature/wt', workdir: '../main' } }),
       ).rejects.toThrow(/archive/i)
 
       const logs = readStubLog(stub.logFile)
@@ -328,7 +358,7 @@ describe('opencode: wire 落位与插件进程通信回归(零 lib/ 依赖)', ()
     }
   })
 
-  it('安全回归: output.args.workdir / cwd 传入不存在目录或普通文件时不触发 ENOENT fail-open, 回退 baseCwd 拦截', async () => {
+  it('安全回归: event.input.workdir / cwd 传入不存在目录或普通文件时不触发 ENOENT fail-open, 回退 baseCwd 拦截', async () => {
     const repoRaw = mkdtempSync(join(tmpdir(), 'gfguard-opencode-missing-wd-'))
     const stub = createGuardStub()
     const prevEnv = saveStubEnv()
@@ -351,21 +381,20 @@ describe('opencode: wire 落位与插件进程通信回归(零 lib/ 依赖)', ()
       assertWiredPaths(pluginPath)
 
       process.env.STUB_EXPECTED_CWD = repo
-      const mod = (await import(pluginPath)) as { default: typeof pluginFactory }
-      const plugin = await mod.default({ directory: repo })
-      const handler = plugin['tool.execute.before']
+      const mod = (await import(pluginPath)) as { default: OpenCodeV2Plugin }
+      const handler = await mountWiredV2(mod.default, repo)
 
       await expect(
-        handler({ tool: 'bash' }, { args: { command: 'git push origin develop', workdir: join(repo, 'does-not-exist') } }),
+        handler({ tool: 'shell', input: { command: 'git push origin develop', workdir: join(repo, 'does-not-exist') } }),
       ).rejects.toThrow(/Protected branch/)
       await expect(
-        handler({ tool: 'bash' }, { args: { command: 'git push origin develop', cwd: 'missing-subdir' } }),
+        handler({ tool: 'shell', input: { command: 'git push origin develop', cwd: 'missing-subdir' } }),
       ).rejects.toThrow(/Protected branch/)
       await expect(
-        handler(
-          { tool: 'bash' },
-          { args: { command: 'git push origin develop', workdir: join(repo, 'gitflow-guard.config.json') } },
-        ),
+        handler({
+          tool: 'shell',
+          input: { command: 'git push origin develop', workdir: join(repo, 'gitflow-guard.config.json') },
+        }),
       ).rejects.toThrow(/Protected branch/)
 
       const logs = readStubLog(stub.logFile)
@@ -381,6 +410,29 @@ describe('opencode: wire 落位与插件进程通信回归(零 lib/ 依赖)', ()
     }
   })
 
+  it.skipIf(process.platform !== 'win32')('Windows 含空格路径的 .cmd 包装器经 ComSpec 执行拦截且零 DEP0190 警告', async () => {
+    const base = mkdtempSync(join(tmpdir(), 'gfguard oc space '))
+    const cmdPath = join(base, 'guard wrapper.cmd')
+    writeFileSync(cmdPath, '@echo off\r\necho [gitflow-guard] blocked: space path cmd>&2\r\nexit /b 2\r\n')
+    const prev = process.env.GITFLOW_GUARD_BIN
+    process.env.GITFLOW_GUARD_BIN = cmdPath
+    const warnings: string[] = []
+    const onWarn = (w: Error & { code?: string }) => warnings.push(`${w.code ?? ''}:${w.message}`)
+    process.on('warning', onWarn)
+    try {
+      const handler = await mountWiredV2(createOpenCodePlugin(), tmpdir())
+      await expect(
+        handler({ tool: 'shell', input: { command: 'git push origin develop' } }),
+      ).rejects.toThrow(/space path cmd/)
+      expect(warnings.filter((w) => w.includes('DEP0190'))).toEqual([])
+    } finally {
+      process.off('warning', onWarn)
+      if (prev === undefined) delete process.env.GITFLOW_GUARD_BIN
+      else process.env.GITFLOW_GUARD_BIN = prev
+      rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    }
+  })
+
   it('子进程超时 → SIGKILL 并抛超时阻断错误(不 fail-open)', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'gfguard-opencode-timeout-'))
     const slowBin = join(dir, 'slow-guard.mjs')
@@ -388,9 +440,9 @@ describe('opencode: wire 落位与插件进程通信回归(零 lib/ 依赖)', ()
     const prev = process.env.GITFLOW_GUARD_BIN
     process.env.GITFLOW_GUARD_BIN = slowBin
     try {
-      const plugin = await pluginFactory({ directory: tmpdir() }, { timeoutMs: 40 })
+      const handler = await mountWiredV2(createOpenCodePlugin({ timeoutMs: 40 }), tmpdir())
       await expect(
-        plugin['tool.execute.before']({ tool: 'bash' }, { args: { command: 'git push origin develop' } }),
+        handler({ tool: 'shell', input: { command: 'git push origin develop' } }),
       ).rejects.toThrow(/gitflow-guard timed out — blocking by default/)
     } finally {
       if (prev === undefined) delete process.env.GITFLOW_GUARD_BIN

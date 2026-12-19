@@ -1,4 +1,6 @@
-import { existsSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { createPiExtension, resolvePiBin } from '../src/pi'
 import type { PiExtensionAPI, PiExtensionOptions, PiRunResult, PiToolCallHandler } from '../src/pi'
@@ -54,6 +56,24 @@ describe('pi: createPiExtension', () => {
     expect(m.calls).toHaveLength(4)
     expect(m.calls[0]!.argv).toEqual(['check', '--platform', 'claude', '--command', 'git status'])
     expect(m.calls[0]!.cwd).toBe('/r1')
+  })
+
+  it('快路径抗绕过: 大小写 / 反斜杠 / 引号 / PowerShell 反引号均进入守卫', async () => {
+    const m = mount({ run: () => Promise.resolve({ code: 2, stdout: '', stderr: 'blocked: Protected branch' }) })
+    const bypassSamples = [
+      'GIT push origin develop',
+      'Git push origin main',
+      'GH pr merge 1',
+      'g\\it push origin develop',
+      'g"i"t push origin develop',
+      "g'i't push origin develop",
+      'g`it push origin develop',
+    ]
+    for (const cmd of bypassSamples) {
+      const res = await m.handler(evt('bash', cmd), ctx('/repo'))
+      expect(res, cmd).toEqual({ block: true, reason: 'blocked: Protected branch' })
+    }
+    expect(m.calls).toHaveLength(bypassSamples.length)
   })
 
   it('守卫放行(exit 0)→ undefined, cwd 透传会话目录', async () => {
@@ -125,5 +145,73 @@ describe('pi: 默认执行器(Windows 可用性回归)', () => {
 
   it('GITFLOW_GUARD_BIN 仍可覆盖默认(单值形态)', () => {
     expect(resolvePiBin({ GITFLOW_GUARD_BIN: '/custom/guard.mjs' })).toEqual(['/custom/guard.mjs'])
+  })
+
+  /** 在临时目录内生成零依赖自包含 stub .mjs(不依赖未构建的 lib/, 同时兼容 --command 与 stdin JSON) */
+  function writeStubGuard(dir: string): string {
+    const stubPath = join(dir, 'stub-guard.mjs')
+    writeFileSync(
+      stubPath,
+      [
+        "import { readFileSync } from 'node:fs'",
+        'const args = process.argv.slice(2)',
+        "const idx = args.indexOf('--command')",
+        "let cmd = idx >= 0 ? (args[idx + 1] ?? '') : ''",
+        'if (!cmd) {',
+        "  const raw = readFileSync(0, 'utf8').trim()",
+        '  if (raw) {',
+        '    const j = JSON.parse(raw)',
+        "    cmd = j?.tool_input?.command ?? j?.tool_args?.command ?? ''",
+        '  }',
+        '}',
+        "if (cmd.includes('develop')) {",
+        "  process.stderr.write('Protected branch: develop\\n')",
+        '  process.exit(2)',
+        '}',
+        'process.exit(0)',
+      ].join('\n'),
+      'utf8',
+    )
+    return stubPath
+  }
+
+  it('单值 .mjs 脚本路径(模拟 GITFLOW_GUARD_BIN 指向 .mjs): 经 process.execPath 真实拦截与放行(零 lib/ 依赖)', async () => {
+    const base = mkdtempSync(join(tmpdir(), 'gfguard-pi-mjs-'))
+    const stubMjs = writeStubGuard(base)
+    try {
+      let handler: PiToolCallHandler | undefined
+      createPiExtension({ bin: stubMjs })({ on: (_e, h) => (handler = h) })
+      const denied = await handler!(evt('bash', 'git push origin develop'), ctx(base))
+      expect(denied).toEqual({ block: true, reason: expect.stringMatching(/Protected branch/) })
+      const allowed = await handler!(evt('bash', 'git push origin feature/x'), ctx(base))
+      expect(allowed).toBeUndefined()
+    } finally {
+      rmSync(base, { recursive: true, force: true })
+    }
+  })
+
+  it.skipIf(process.platform !== 'win32')('Windows .cmd shim(含空格路径): 经 ComSpec + stdin JSON 拦截与放行且不触发 DEP0190(零 lib/ 依赖)', async () => {
+    const base = mkdtempSync(join(tmpdir(), 'gfguard pi cmd '))
+    const stubMjs = writeStubGuard(base)
+    const shim = join(base, 'guard shim.cmd')
+    try {
+      writeFileSync(shim, `@echo off\r\n"${process.execPath}" "${stubMjs}" %*\r\n`, 'utf8')
+      const warnings: Error[] = []
+      const onWarning = (w: Error) => warnings.push(w)
+      process.on('warning', onWarning)
+      try {
+        let handler: PiToolCallHandler | undefined
+        createPiExtension({ bin: shim })({ on: (_e, h) => (handler = h) })
+        const denied = await handler!(evt('bash', 'git push origin develop'), ctx(base))
+        expect(denied).toEqual({ block: true, reason: expect.stringMatching(/Protected branch/) })
+        const allowed = await handler!(evt('bash', 'git push origin feature/x'), ctx(base))
+        expect(allowed).toBeUndefined()
+      } finally {
+        process.off('warning', onWarning)
+      }
+      expect(warnings.some((w) => String((w as { code?: string }).code) === 'DEP0190')).toBe(false)
+    } finally {
+      rmSync(base, { recursive: true, force: true })
+    }
   })
 })

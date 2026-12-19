@@ -42,12 +42,17 @@ const RUNNER_PATH = resolveRunnerPath()
 
 type JsonWireClient = 'claude' | 'codex' | 'antigravity' | 'cursor'
 
+const SHELL_META_RE = /[\s&()|;<>^$'"`!#*?[\]{}~=%]/
+
 /** 钩子命令形态: node <runner 绝对路径> check --platform <client>。
- *  路径统一正斜杠(node 与各家 shell 在 Windows 均接受, 且免 JSON 反斜杠转义), 含空白时加双引号。
- *  仅接受常规安装路径(不含 shell 元字符): npm 全局/项目 node_modules 布局的磁盘路径天然满足。 */
+ *  路径统一正斜杠(node 与各家 shell 在 Windows 均接受, 且免 JSON 反斜杠转义);
+ *  含空白或 shell 元字符时加双引号(非 Windows 盘符路径同步转义双引号内的 $ / ` / ")。 */
 export function guardCommand(runnerPath: string, client: JsonWireClient): string {
   const p = runnerPath.replace(/\\/g, '/')
-  return `node ${/\s/.test(p) ? `"${p}"` : p} check --platform ${client}`
+  if (!SHELL_META_RE.test(p)) return `node ${p} check --platform ${client}`
+  const isWinPath = /^[a-zA-Z]:\//.test(p) || p.startsWith('//')
+  const quoted = isWinPath ? p.replace(/"/g, '\\"') : p.replace(/(["$`])/g, '\\$1')
+  return `node "${quoted}" check --platform ${client}`
 }
 
 /** 本次 wire 写出的 canonical 命令 */
@@ -80,15 +85,8 @@ function guardCommandish(client: JsonWireClient, cmd: unknown): boolean {
   return typeof cmd === 'string' && cmd.includes('gitflow-guard') && cmd.includes(`check --platform ${client}`)
 }
 
-/** 条目承载的命令(cursor 为扁平 {command}, 其余为嵌套 {hooks:[{command}]}) */
-function entryCommands(client: JsonWireClient, entry: unknown): unknown[] {
-  if (client === 'cursor') return [(entry as { command?: unknown } | null)?.command]
-  return ((entry as { hooks?: Array<{ command?: unknown }> } | null)?.hooks ?? []).map((h) => h?.command)
-}
-
-/** 本插件条目判别(条目级) */
-function entryIsGuard(client: JsonWireClient, entry: unknown): boolean {
-  return entryCommands(client, entry).some((c) => guardCommandish(client, c))
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return v !== null && typeof v === 'object' && !Array.isArray(v)
 }
 
 /** 读取文本文件; 缺失返回 null(其余异常也视为缺失, 决策保守) */
@@ -204,16 +202,21 @@ async function addJsonEntry(path: string, client: JsonWireClient, dryRun: boolea
         : { matcher: client === 'claude' ? 'Bash' : '^Bash$', hooks: [{ type: 'command', command: cmd }] }
   let hadGuard: boolean
   if (client === 'antigravity') {
-    const block = (obj['gitflow-guard'] ??= { PreToolUse: [] }) as { PreToolUse: unknown }
-    if (!Array.isArray(block.PreToolUse)) throw new Error(`invalid ${path}: gitflow-guard.PreToolUse must be an array`)
-    hadGuard = rewriteHookList(block as unknown as Record<string, unknown>, 'PreToolUse', client, entry, path)
+    if (obj['gitflow-guard'] === undefined) obj['gitflow-guard'] = { PreToolUse: [] }
+    if (!isPlainObject(obj['gitflow-guard'])) throw new Error(`invalid ${path}: gitflow-guard must be an object`)
+    const block = obj['gitflow-guard']
+    if (block['PreToolUse'] === undefined) block['PreToolUse'] = []
+    if (!Array.isArray(block['PreToolUse'])) throw new Error(`invalid ${path}: gitflow-guard.PreToolUse must be an array`)
+    hadGuard = rewriteHookList(block, 'PreToolUse', client, entry, path)
   } else if (client === 'cursor') {
     obj['version'] ??= 1
-    const hooksObj = (obj['hooks'] ??= {}) as Record<string, unknown>
-    hadGuard = rewriteHookList(hooksObj, 'beforeShellExecution', client, entry, path)
+    if (obj['hooks'] === undefined) obj['hooks'] = {}
+    if (!isPlainObject(obj['hooks'])) throw new Error(`invalid ${path}: hooks must be an object`)
+    hadGuard = rewriteHookList(obj['hooks'], 'beforeShellExecution', client, entry, path)
   } else {
-    const hooksObj = (obj['hooks'] ??= {}) as Record<string, unknown>
-    hadGuard = rewriteHookList(hooksObj, 'PreToolUse', client, entry, path)
+    if (obj['hooks'] === undefined) obj['hooks'] = {}
+    if (!isPlainObject(obj['hooks'])) throw new Error(`invalid ${path}: hooks must be an object`)
+    hadGuard = rewriteHookList(obj['hooks'], 'PreToolUse', client, entry, path)
   }
   if (!dryRun) await writeJson(path, obj)
   return hadGuard ? 'migrated' : 'added'
@@ -226,8 +229,8 @@ async function removeJsonEntry(path: string, client: JsonWireClient, dryRun: boo
   const obj = parseJsonOrThrow(path, raw)
   if (client === 'antigravity') {
     // 顶层键内为"事件名 → 条目数组"结构: 逐数组细粒度摘除守卫, 保留用户自建的其他事件条目
-    const block = obj['gitflow-guard'] as Record<string, unknown> | undefined
-    if (!block) return 'absent'
+    const block = obj['gitflow-guard']
+    if (!isPlainObject(block)) return 'absent'
     let had = false
     for (const [key, value] of Object.entries(block)) {
       if (!Array.isArray(value)) continue
@@ -248,23 +251,25 @@ async function removeJsonEntry(path: string, client: JsonWireClient, dryRun: boo
       if (guardOutsideArrays || !stillHasContent) delete obj['gitflow-guard']
     }
   } else if (client === 'cursor') {
-    const hooksObj = obj['hooks'] as Record<string, unknown> | undefined
-    const arr = hooksObj?.['beforeShellExecution']
+    const hooksObj = obj['hooks']
+    if (!isPlainObject(hooksObj)) return 'absent'
+    const arr = hooksObj['beforeShellExecution']
     if (!Array.isArray(arr)) return 'absent'
     const { cleaned, had } = filterGuardItems(arr, client)
     if (!had) return 'absent'
-    if (cleaned.length === 0) delete hooksObj!['beforeShellExecution']
-    else hooksObj!['beforeShellExecution'] = cleaned
-    if (hooksObj && Object.keys(hooksObj).length === 0) delete obj['hooks']
+    if (cleaned.length === 0) delete hooksObj['beforeShellExecution']
+    else hooksObj['beforeShellExecution'] = cleaned
+    if (Object.keys(hooksObj).length === 0) delete obj['hooks']
   } else {
-    const hooksObj = obj['hooks'] as Record<string, unknown> | undefined
-    const arr = hooksObj?.['PreToolUse']
+    const hooksObj = obj['hooks']
+    if (!isPlainObject(hooksObj)) return 'absent'
+    const arr = hooksObj['PreToolUse']
     if (!Array.isArray(arr)) return 'absent'
     const { cleaned, had } = filterGuardItems(arr, client)
     if (!had) return 'absent'
-    if (cleaned.length === 0) delete hooksObj!['PreToolUse']
-    else hooksObj!['PreToolUse'] = cleaned
-    if (hooksObj && Object.keys(hooksObj).length === 0) delete obj['hooks']
+    if (cleaned.length === 0) delete hooksObj['PreToolUse']
+    else hooksObj['PreToolUse'] = cleaned
+    if (Object.keys(hooksObj).length === 0) delete obj['hooks']
   }
   if (!dryRun) await writeJson(path, obj)
   return 'removed'
@@ -275,7 +280,9 @@ function normalizeNewlines(s: string): string {
 }
 
 function isGuardOpencodePlugin(text: string): boolean {
-  return text.includes('gitflowGuardPlugin') && text.includes('tool.execute.before') && text.includes('gitflow-guard')
+  const isV2 = text.includes("id: 'gitflow-guard'") && text.includes('execute.before') && text.includes('gitflow-guard')
+  const isV1 = text.includes('gitflowGuardPlugin') && text.includes('tool.execute.before') && text.includes('gitflow-guard')
+  return isV2 || isV1
 }
 
 /** 渲染随包 OpenCode 插件: 注入 runner 与 node 解释器的绝对路径(统一正斜杠, 经 JSON.stringify 安全转义) */
@@ -318,9 +325,13 @@ async function addPluginFile(path: string, dryRun: boolean): Promise<WireResult>
   return 'migrated'
 }
 
-/** OpenCode 插件: 删除插件文件; 不动其他插件 */
+/** OpenCode 插件: 删除插件文件; 校验归属权, 拒绝删除非本插件的用户同名文件 */
 async function removePluginFile(path: string, dryRun: boolean): Promise<WireResult> {
-  if ((await readText(path)) === null) return 'absent'
+  const existing = await readText(path)
+  if (existing === null) return 'absent'
+  if (!isGuardOpencodePlugin(existing)) {
+    throw new Error(`refusing to remove non-gitflow-guard file at ${path}`)
+  }
   if (!dryRun) await unlink(path)
   return 'removed'
 }
